@@ -466,7 +466,12 @@
                 <p class="mt-4 text-xs leading-6 text-slate-500">{{ 'التفاصيل المعروضة هنا مقتطف الناشر المتاح في موجز الأخبار، وليست نسخة كاملة من التقرير. افتح المصدر الأصلي لمتابعة التفاصيل والتحديثات.' if lang == 'ar' else 'The details shown here are the publisher excerpt available in the news feed, not a full copy of the report. Open the original source for further details and updates.' }}</p>
               {% endif %}
             {% elif not article.is_demo %}
-              <p class="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm leading-7 text-slate-500">{{ ('التغطية الكاملة متاحة لدى الناشر الأصلي؛ يعرض هذا الموقع العنوان والرابط فقط.' if lang == 'ar' else 'Full coverage remains on the original publisher; this page displays its headline and source link only.') if article.headline_only else ui.body_unavailable }}</p>
+              <section class="rounded-2xl border border-slate-200 bg-slate-50 p-5 sm:p-6">
+                <p class="text-sm leading-8 text-slate-600">{{ ('هذا الناشر يتيح العنوان والرابط فقط ضمن موجز الأخبار. افتح المصدر الأصلي لقراءة التقرير الكامل.' if lang == 'ar' else 'This publisher provides only a headline and link in its news feed. Open the original source for the full report.') if article.headline_only else ('لم يوفّر موجز الناشر مقتطفًا كافيًا لعرض تفاصيل موثوقة. لم نضف معلومات غير موجودة في المصدر.' if lang == 'ar' else 'The publisher feed did not provide enough material for reliable details. We have not added information that the source did not provide.') }}</p>
+                {% if article.source_url %}
+                  <a href="{{ article.source_url }}" target="_blank" rel="noopener noreferrer" class="mt-5 inline-flex items-center gap-2 rounded-full bg-ink px-5 py-3 text-sm font-extrabold text-white transition hover:bg-pulse">{{ ui.open_source }}</a>
+                {% endif %}
+              </section>
             {% else %}
               <p class="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm leading-7 text-slate-500">{{ ui.body_unavailable }}</p>
             {% endif %}
@@ -482,7 +487,7 @@
             {% endif %}
           </div>
           <aside class="border-t border-slate-100 pt-8 lg:sticky lg:top-24 lg:self-start lg:border-t-0 lg:border-s {{ 'lg:ps-8' if lang == 'ar' else 'lg:pl-8' }} lg:pt-0">
-            <section class="mb-8 rounded-2xl border border-slate-200 bg-slate-50/80 p-5 sm:p-6">
+            <section class="mb-8 rounded-2xl border border-slate-200 bg-slate-50 p-5 sm:p-6">
               <p class="mb-4 text-xs font-extrabold uppercase tracking-[.16em] text-pulse">{{ 'عن هذا الخبر' if lang == 'ar' else 'Story details' }}</p>
               <dl class="space-y-4">
                 <div>
