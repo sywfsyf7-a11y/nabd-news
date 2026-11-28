@@ -179,7 +179,8 @@ class AdSenseVerificationTests(unittest.TestCase):
             template = handle.read()
         self.assertIn('name="google-adsense-account"', template)
         self.assertIn("{% if adsense_account_id %}", template)
-        self.assertIn("{% if adsense_enabled %}", template)
+        self.assertIn("adsbygoogle.js?client={{ adsense_account_id }}", template)
+        self.assertFalse(values["adsense_enabled"])
 
 
 if __name__ == "__main__":

@@ -128,11 +128,28 @@ GEMINI_429_COOLDOWN_MINUTES = max(5, min(1440, int(os.getenv("GEMINI_429_COOLDOW
 GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES = max(1, min(60, int(os.getenv("GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES", "10"))))
 GEMINI_INVALID_RESPONSE_COOLDOWN_MINUTES = max(1, min(60, int(os.getenv("GEMINI_INVALID_RESPONSE_COOLDOWN_MINUTES", "5"))))
 GEMINI_IMAGE_TIMEOUT_SECONDS = max(15, min(120, int(os.getenv("GEMINI_IMAGE_TIMEOUT_SECONDS", "75"))))
+GEMINI_AUTH_ERROR_COOLDOWN_MINUTES = max(15, min(240, int(os.getenv("GEMINI_AUTH_ERROR_COOLDOWN_MINUTES", "60"))))
 GEMINI_TIMEOUT_SECONDS = max(8, min(45, int(os.getenv("GEMINI_TIMEOUT_SECONDS", "20"))))
 # One initial request and at most one fallback request for the single story being processed.
 MAX_GEMINI_API_CALLS_PER_REFRESH = 2
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "syfsywf86@gmail.com").strip() or "syfsywf86@gmail.com"
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_API_KEY = (
+    os.getenv("GEMINI_API_KEY", "").strip()
+    or os.getenv("GEMINI_API_KEY_2", "").strip()
+    or os.getenv("GEMINI_API_KEY_BACKUP", "").strip()
+    or os.getenv("GOOGLE_API_KEY", "").strip()
+)
+GEMINI_IMAGE_API_KEYS = tuple(dict.fromkeys(
+    value.strip()
+    for value in (
+        os.getenv("GEMINI_IMAGE_API_KEY", ""),
+        GEMINI_API_KEY,
+        os.getenv("GEMINI_API_KEY_2", ""),
+        os.getenv("GEMINI_API_KEY_BACKUP", ""),
+        os.getenv("GOOGLE_API_KEY", ""),
+    )
+    if value and value.strip()
+))
 NEWS_REFRESH_WEBHOOK_TOKEN = os.getenv("NEWS_REFRESH_WEBHOOK_TOKEN", "").strip()
 # Hard cap: process exactly one queued story per publishing tick, regardless of stale Render env overrides.
 MAX_ARTICLES_PER_REFRESH = 1
@@ -4214,9 +4231,12 @@ EDITORIAL ACCURACY AND RIGHTS:
     
 def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = False) -> dict[str, Any]:
     global _GEMINI_RATE_LIMIT_UNTIL, _GEMINI_TRANSIENT_ERROR_UNTIL
+    image_api_keys = tuple(dict.fromkeys(
+        value for value in (*GEMINI_IMAGE_API_KEYS, GEMINI_API_KEY) if value
+    ))
     if (
         (not ADMIN_GEMINI_IMAGE_GENERATION_ENABLED if manual_admin else not GEMINI_IMAGE_GENERATION_ENABLED)
-        or not GEMINI_API_KEY
+        or not image_api_keys
         or genai is None
         or types is None
         or not _control_enabled("image:gemini_generated", True)
@@ -4240,20 +4260,40 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
     if not prompt:
         return {}
     try:
-        client = genai.Client(
-            api_key=GEMINI_API_KEY,
-            http_options=types.HttpOptions(timeout=GEMINI_IMAGE_TIMEOUT_SECONDS * 1000),
-        )
-        interaction = client.interactions.create(
-            model=GEMINI_IMAGE_MODEL,
-            input=prompt,
-            response_format={
-                "type": "image",
-                "mime_type": "image/jpeg",
-                "aspect_ratio": "16:9",
-                "image_size": "1K",
-            },
-        )
+        interaction = None
+        last_auth_error = None
+        for key_index, image_api_key in enumerate(image_api_keys):
+            client = genai.Client(
+                api_key=image_api_key,
+                http_options=types.HttpOptions(timeout=GEMINI_IMAGE_TIMEOUT_SECONDS * 1000),
+            )
+            try:
+                interaction = client.interactions.create(
+                    model=GEMINI_IMAGE_MODEL,
+                    input=prompt,
+                    response_format={
+                        "type": "image",
+                        "mime_type": "image/jpeg",
+                        "aspect_ratio": "16:9",
+                        "image_size": "1K",
+                    },
+                )
+                break
+            except Exception as image_exc:
+                if _is_gemini_auth_error(image_exc) and key_index < len(image_api_keys) - 1:
+                    last_auth_error = image_exc
+                    logger.warning(
+                        "Gemini image key rejected; trying configured fallback credential (%d/%d, status=%s)",
+                        key_index + 1,
+                        len(image_api_keys),
+                        getattr(image_exc, "status_code", None) or getattr(image_exc, "code", None) or "unknown",
+                    )
+                    continue
+                raise
+        if interaction is None:
+            if last_auth_error is not None:
+                raise last_auth_error
+            raise RuntimeError("Gemini image generation did not return an interaction")
         output_image = getattr(interaction, "output_image", None)
         encoded = getattr(output_image, "data", None) if output_image is not None else None
         if not encoded:
@@ -4290,6 +4330,7 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
     except Exception as exc:
         rate_limited = _is_gemini_rate_limit_error(exc)
         transient_server_error = _is_gemini_transient_server_error(exc)
+        authentication_error = _is_gemini_auth_error(exc)
         cooldown_until = None
         if rate_limited:
             _GEMINI_RATE_LIMIT_UNTIL = max(
@@ -4303,17 +4344,33 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
                 time.monotonic() + GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES * 60,
             )
             cooldown_until = (datetime.now(timezone.utc) + timedelta(minutes=GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES)).isoformat()
-        logger.warning("Gemini image generation failed (model=%s error=%s)", GEMINI_IMAGE_MODEL, type(exc).__name__)
+        elif authentication_error:
+            cooldown_until = (datetime.now(timezone.utc) + timedelta(minutes=GEMINI_AUTH_ERROR_COOLDOWN_MINUTES)).isoformat()
+        logger.warning(
+            "Gemini image generation failed (model=%s error=%s status=%s code=%s configured_keys=%d)",
+            GEMINI_IMAGE_MODEL,
+            type(exc).__name__,
+            getattr(exc, "status_code", None) or "unknown",
+            getattr(exc, "code", None) or "unknown",
+            len(image_api_keys),
+        )
         with _GEMINI_STATUS_LOCK:
             _LAST_GEMINI_ERROR.update({
                 "stage": "image_generation",
-                "type": "rate_limited_429" if rate_limited else "transient_server_error" if transient_server_error else type(exc).__name__,
+                "type": (
+                    "rate_limited_429" if rate_limited
+                    else "transient_server_error" if transient_server_error
+                    else "authentication_error" if authentication_error
+                    else type(exc).__name__
+                ),
                 "at": datetime.now(timezone.utc).isoformat(),
                 "cooldown_until": cooldown_until,
             })
-        if rate_limited or transient_server_error:
+        if rate_limited or transient_server_error or authentication_error:
             _persist_shared_gemini_cooldown(
-                "rate_limited_429" if rate_limited else "transient_server_error",
+                "rate_limited_429" if rate_limited
+                else "transient_server_error" if transient_server_error
+                else "authentication_error",
                 state_key="gemini_image_cooldown",
             )
         return {}
@@ -5565,6 +5622,26 @@ def _fallback_summary_from_excerpt(title: Any, excerpt: Any, lang: str) -> str:
     )
 
 
+def _has_publishable_source_excerpt(raw: dict[str, Any]) -> bool:
+    """Do not publish a full article page from a title-only or empty RSS payload."""
+    if bool(raw.get("headline_only")) or _is_headline_only_domain(str(raw.get("source_domain") or "")):
+        return True
+    title = str(raw.get("original_title") or "").strip()
+    language = str(raw.get("original_language") or "en").casefold()
+    if language not in {"ar", "en"}:
+        language = "ar" if _looks_arabic(title) else "en"
+    excerpt = _excerpt_without_headline(title, raw.get("original_summary") or "")
+    if len(_editorial_text_key(excerpt)) < 25:
+        return False
+    fallback = _fallback_summary_from_excerpt(title, excerpt, language).casefold()
+    return not any(marker in fallback for marker in (
+        "لم يتضمن مقتطف الناشر معلومات كافية",
+        "لا تتضمن المادة المتاحة معلومات كافية",
+        "the source did not include an excerpt with enough information",
+        "the available source material does not support a separate summary",
+    ))
+
+
 def _base_article(raw: dict[str, Any]) -> dict[str, Any]:
     title = raw.get("original_title", "").strip()
     source_url = str(raw.get("source_url") or "").strip()
@@ -5813,6 +5890,25 @@ def _is_gemini_transient_server_error(exc: Exception) -> bool:
         ))
     )
 
+def _is_gemini_auth_error(exc: Exception) -> bool:
+    """Recognize authentication/permission failures without exposing credential data."""
+    detail = str(exc or "").casefold()
+    status = getattr(exc, "status_code", None)
+    code = getattr(exc, "code", None)
+    try:
+        numeric_status = int(status or code or 0)
+    except (TypeError, ValueError):
+        numeric_status = 0
+    return (
+        numeric_status in {401, 403}
+        or "authenticationerror" in type(exc).__name__.casefold()
+        or any(marker in detail for marker in (
+            "unauthenticated", "permission_denied", "api_key_invalid",
+            "invalid api key", "authentication credentials",
+        ))
+    )
+
+
 def _persist_shared_gemini_cooldown(reason: str, *, state_key: str = "gemini_cooldown") -> bool:
     """Persist Gemini cooldown across Gunicorn workers through Supabase."""
     if not _ensure_schema():
@@ -5864,6 +5960,7 @@ def _shared_gemini_cooldown_remaining(state_key: str = "gemini_cooldown") -> tup
             GEMINI_429_COOLDOWN_MINUTES if reason == "rate_limited_429"
             else GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES if reason == "transient_server_error"
             else GEMINI_INVALID_RESPONSE_COOLDOWN_MINUTES if reason == "invalid_response"
+            else GEMINI_AUTH_ERROR_COOLDOWN_MINUTES if reason == "authentication_error"
             else 0
         )
         remaining = cooldown_minutes * 60 - (
@@ -5982,7 +6079,17 @@ def _editorial_batch_response_complete(
         fields = {key: _clean_text(story.get(key, ""), 1800) for key in required}
         content_ar = _clean_text(story.get("content_ar", ""), 12000)
         content_en = _clean_text(story.get("content_en", ""), 12000)
-        if all(fields.values()) and len(content_ar) >= 25 and len(content_en) >= 25:
+        if (
+            all(fields.values())
+            and len(content_ar) >= 40
+            and len(content_en) >= 40
+            and all(_text_matches_language(fields[f"title_{language}"], language) for language in ("ar", "en"))
+            and all(_text_matches_language(fields[f"summary_{language}"], language) for language in ("ar", "en"))
+            and _text_matches_language(content_ar, "ar")
+            and _text_matches_language(content_en, "en")
+            and not _summary_repeats_title(fields["title_ar"], fields["summary_ar"])
+            and not _summary_repeats_title(fields["title_en"], fields["summary_en"])
+        ):
             valid_indices.add(index)
     return valid_indices == set(range(batch_start, batch_end))
 
@@ -6169,9 +6276,17 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                     body = re.sub(r"\n{3,}", "\n\n", body).strip()
                     fields[key] = body[:12000]
                 required = ("title_ar", "title_en", "summary_ar", "summary_en")
-                if (all(fields.get(key) for key in required)
-                        and len(fields.get("content_ar", "")) >= 25
-                        and len(fields.get("content_en", "")) >= 25):
+                if (
+                    all(fields.get(key) for key in required)
+                    and len(fields.get("content_ar", "")) >= 40
+                    and len(fields.get("content_en", "")) >= 40
+                    and all(_text_matches_language(fields[f"title_{language}"], language) for language in ("ar", "en"))
+                    and all(_text_matches_language(fields[f"summary_{language}"], language) for language in ("ar", "en"))
+                    and _text_matches_language(fields["content_ar"], "ar")
+                    and _text_matches_language(fields["content_en"], "en")
+                    and not _summary_repeats_title(fields["title_ar"], fields["summary_ar"])
+                    and not _summary_repeats_title(fields["title_en"], fields["summary_en"])
+                ):
                     result[index] = fields
         except Exception as exc:
             rate_limited = _is_gemini_rate_limit_error(exc)
@@ -6939,7 +7054,10 @@ def _refresh_news_job() -> None:
                 backfilled, NEWS_DISCOVERY_REFRESH_MINUTES,
             )
             return
-        translatable_indices = [i for i, raw in enumerate(raw_articles) if not raw.get("headline_only")]
+        translatable_indices = [
+            i for i, raw in enumerate(raw_articles)
+            if not raw.get("headline_only") and _has_publishable_source_excerpt(raw)
+        ]
         translated_subset = _translate_batch([raw_articles[i] for i in translatable_indices])
         translations = {
             translatable_indices[i]: value
@@ -6951,8 +7069,20 @@ def _refresh_news_job() -> None:
             enriched = translations.get(index)
             source_url = str(raw.get("source_url", ""))
             if not enriched:
-                # Keep verified source-language headlines available during a Gemini outage.
-                # Existing records are left intact; translation can be retried in a later refresh.
+                # A headline alone cannot support a new article. Keep the queue candidate
+                # for the current tick only; it will be rediscovered from RSS on the next scan.
+                if (
+                    not raw.get("headline_only")
+                    and not _has_publishable_source_excerpt(raw)
+                ):
+                    logger.info(
+                        "Skipping source item without a usable RSS excerpt: publisher=%s",
+                        str(raw.get("source_domain") or raw.get("source_name") or "unknown")[:120],
+                    )
+                    continue
+                # Keep verified source-language headlines available during a Gemini outage
+                # only when the feed actually supplied a distinct, source-backed excerpt.
+                # Existing records are left intact; translation can be retried later.
                 if _canonical_story_url(source_url) in existing_url_keys:
                     continue
                 raw["image_search_title"] = raw.get("original_title", "")
@@ -6980,6 +7110,14 @@ def _refresh_news_job() -> None:
         )
 
         if not raw_to_publish:
+            # A selected URL with no useful excerpt is not archived as an empty article.
+            # A later discovery scan may offer a richer RSS item for the same URL.
+            if selected_queue_keys:
+                queue_state["items"] = [
+                    item for item in queue_items
+                    if _canonical_story_url(item.get("source_url")) not in selected_queue_keys
+                ]
+                _save_persisted_news_queue(queue_state)
             logger.info("News refresh found no unseen publishable URLs among %d candidates", len(raw_articles))
             backfilled = _backfill_missing_article_images(limit=min(IMAGE_REVALIDATION_BATCH_SIZE, MAX_IMAGE_LOOKUPS_PER_REFRESH)) if schema_available and MAX_IMAGE_LOOKUPS_PER_REFRESH > 0 else 0
             _LAST_REFRESH_SUCCESS = time.monotonic()
@@ -7450,6 +7588,38 @@ def _all_live_articles() -> list[dict[str, Any]]:
     result.sort(key=lambda item: item.get("published_at") or item.get("fetched_at") or datetime(1970, 1, 1, tzinfo=timezone.utc), reverse=True)
     return result
 
+def _has_useful_article_details(row: dict[str, Any]) -> bool:
+    """Only render an on-site full-story page when source-backed details actually exist."""
+    source_domain = str(row.get("source_domain") or "")
+    source_name = str(row.get("source_name") or "")
+    source_url = str(row.get("source_url") or "")
+    if _is_headline_only_domain(source_domain) or _publisher_requires_license(source_name, (source_url,)):
+        return True
+    if max(
+        len(_clean_text(row.get("content_ar") or "", 12000)),
+        len(_clean_text(row.get("content_en") or "", 12000)),
+    ) >= 60:
+        return True
+    title = str(row.get("title_ar") or row.get("title_en") or "").strip()
+    summaries = [
+        _clean_text(row.get("summary_ar") or "", 1400),
+        _clean_text(row.get("summary_en") or "", 1400),
+    ]
+    generic_markers = (
+        "لم يتضمن مقتطف الناشر معلومات كافية",
+        "لا تتضمن المادة المتاحة معلومات كافية",
+        "لم يوفّر مقتطف الناشر معلومات كافية",
+        "the source did not include an excerpt with enough information",
+        "the available source material does not support a separate summary",
+        "the publisher feed did not provide enough material",
+    )
+    for summary in summaries:
+        if len(_editorial_text_key(summary)) >= 25 and not _summary_repeats_title(title, summary):
+            if not any(marker in summary.casefold() for marker in generic_markers):
+                return True
+    return False
+
+
 def _build_display_stories(lang: str) -> list[dict[str, Any]]:
     live: list[dict[str, Any]] = []
     for original in _all_live_articles():
@@ -7472,6 +7642,10 @@ def _build_display_stories(lang: str) -> list[dict[str, Any]]:
             row = dict(original)
             row["category"] = corrected_category
         if row.get("category") not in CATEGORY_NAMES or not _row_allowed_on_language_site(row, lang):
+            continue
+        # Keep weak records in the durable archive, but do not send readers to a page
+        # that contains only a generic "not enough information" fallback.
+        if not _has_useful_article_details(row):
             continue
         live.append(row)
     live.sort(
@@ -7914,6 +8088,24 @@ def article(slug: str):
                 (row for row in _all_live_articles() if _article_slug_matches_story(row, slug)),
                 None,
             )
+        if stored and not _has_useful_article_details(stored):
+            source_url = str(stored.get("source_url") or "").strip()
+            source_language = str(stored.get("original_language") or "").casefold()
+            source_category = str(stored.get("category") or "world")
+            try:
+                parsed_source = urlparse(source_url)
+                source_host = (parsed_source.hostname or "").casefold().removeprefix("www.")
+            except ValueError:
+                parsed_source = None
+                source_host = ""
+            trusted_source = bool(
+                parsed_source
+                and parsed_source.scheme.casefold() in {"http", "https"}
+                and source_language in {"ar", "en"}
+                and _source_domain_for_category(source_category, source_language, source_host)
+            )
+            if trusted_source:
+                return redirect(source_url, code=302)
         stored_language = str((stored or {}).get("original_language") or "").casefold()
         if (
             stored
