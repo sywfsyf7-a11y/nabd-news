@@ -135,6 +135,7 @@ MAX_GEMINI_API_CALLS_PER_REFRESH = 2
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "syfsywf86@gmail.com").strip() or "syfsywf86@gmail.com"
 GEMINI_API_KEY = (
     os.getenv("GEMINI_API_KEY", "").strip()
+    or os.getenv("GEMINI_API_KEY_1", "").strip()
     or os.getenv("GEMINI_API_KEY_2", "").strip()
     or os.getenv("GEMINI_API_KEY_BACKUP", "").strip()
     or os.getenv("GOOGLE_API_KEY", "").strip()
@@ -144,6 +145,7 @@ GEMINI_IMAGE_API_KEYS = tuple(dict.fromkeys(
     for value in (
         os.getenv("GEMINI_IMAGE_API_KEY", ""),
         GEMINI_API_KEY,
+        os.getenv("GEMINI_API_KEY_1", ""),
         os.getenv("GEMINI_API_KEY_2", ""),
         os.getenv("GEMINI_API_KEY_BACKUP", ""),
         os.getenv("GOOGLE_API_KEY", ""),
