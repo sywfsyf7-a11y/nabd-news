@@ -4231,9 +4231,12 @@ EDITORIAL ACCURACY AND RIGHTS:
     
 def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = False) -> dict[str, Any]:
     global _GEMINI_RATE_LIMIT_UNTIL, _GEMINI_TRANSIENT_ERROR_UNTIL
+    image_api_keys = tuple(dict.fromkeys(
+        value for value in (*GEMINI_IMAGE_API_KEYS, GEMINI_API_KEY) if value
+    ))
     if (
         (not ADMIN_GEMINI_IMAGE_GENERATION_ENABLED if manual_admin else not GEMINI_IMAGE_GENERATION_ENABLED)
-        or not GEMINI_IMAGE_API_KEYS
+        or not image_api_keys
         or genai is None
         or types is None
         or not _control_enabled("image:gemini_generated", True)
@@ -4259,7 +4262,7 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
     try:
         interaction = None
         last_auth_error = None
-        for key_index, image_api_key in enumerate(GEMINI_IMAGE_API_KEYS):
+        for key_index, image_api_key in enumerate(image_api_keys):
             client = genai.Client(
                 api_key=image_api_key,
                 http_options=types.HttpOptions(timeout=GEMINI_IMAGE_TIMEOUT_SECONDS * 1000),
@@ -4277,12 +4280,12 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
                 )
                 break
             except Exception as image_exc:
-                if _is_gemini_auth_error(image_exc) and key_index < len(GEMINI_IMAGE_API_KEYS) - 1:
+                if _is_gemini_auth_error(image_exc) and key_index < len(image_api_keys) - 1:
                     last_auth_error = image_exc
                     logger.warning(
                         "Gemini image key rejected; trying configured fallback credential (%d/%d, status=%s)",
                         key_index + 1,
-                        len(GEMINI_IMAGE_API_KEYS),
+                        len(image_api_keys),
                         getattr(image_exc, "status_code", None) or getattr(image_exc, "code", None) or "unknown",
                     )
                     continue
@@ -4349,7 +4352,7 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
             type(exc).__name__,
             getattr(exc, "status_code", None) or "unknown",
             getattr(exc, "code", None) or "unknown",
-            len(GEMINI_IMAGE_API_KEYS),
+            len(image_api_keys),
         )
         with _GEMINI_STATUS_LOCK:
             _LAST_GEMINI_ERROR.update({
@@ -5628,7 +5631,7 @@ def _has_publishable_source_excerpt(raw: dict[str, Any]) -> bool:
     if language not in {"ar", "en"}:
         language = "ar" if _looks_arabic(title) else "en"
     excerpt = _excerpt_without_headline(title, raw.get("original_summary") or "")
-    if len(_editorial_text_key(excerpt)) < 70:
+    if len(_editorial_text_key(excerpt)) < 25:
         return False
     fallback = _fallback_summary_from_excerpt(title, excerpt, language).casefold()
     return not any(marker in fallback for marker in (
@@ -6078,8 +6081,8 @@ def _editorial_batch_response_complete(
         content_en = _clean_text(story.get("content_en", ""), 12000)
         if (
             all(fields.values())
-            and len(content_ar) >= 80
-            and len(content_en) >= 80
+            and len(content_ar) >= 40
+            and len(content_en) >= 40
             and all(_text_matches_language(fields[f"title_{language}"], language) for language in ("ar", "en"))
             and all(_text_matches_language(fields[f"summary_{language}"], language) for language in ("ar", "en"))
             and _text_matches_language(content_ar, "ar")
@@ -6275,8 +6278,8 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                 required = ("title_ar", "title_en", "summary_ar", "summary_en")
                 if (
                     all(fields.get(key) for key in required)
-                    and len(fields.get("content_ar", "")) >= 80
-                    and len(fields.get("content_en", "")) >= 80
+                    and len(fields.get("content_ar", "")) >= 40
+                    and len(fields.get("content_en", "")) >= 40
                     and all(_text_matches_language(fields[f"title_{language}"], language) for language in ("ar", "en"))
                     and all(_text_matches_language(fields[f"summary_{language}"], language) for language in ("ar", "en"))
                     and _text_matches_language(fields["content_ar"], "ar")
@@ -7592,10 +7595,29 @@ def _has_useful_article_details(row: dict[str, Any]) -> bool:
     source_url = str(row.get("source_url") or "")
     if _is_headline_only_domain(source_domain) or _publisher_requires_license(source_name, (source_url,)):
         return True
-    return max(
+    if max(
         len(_clean_text(row.get("content_ar") or "", 12000)),
         len(_clean_text(row.get("content_en") or "", 12000)),
-    ) >= 60
+    ) >= 60:
+        return True
+    title = str(row.get("title_ar") or row.get("title_en") or "").strip()
+    summaries = [
+        _clean_text(row.get("summary_ar") or "", 1400),
+        _clean_text(row.get("summary_en") or "", 1400),
+    ]
+    generic_markers = (
+        "لم يتضمن مقتطف الناشر معلومات كافية",
+        "لا تتضمن المادة المتاحة معلومات كافية",
+        "لم يوفّر مقتطف الناشر معلومات كافية",
+        "the source did not include an excerpt with enough information",
+        "the available source material does not support a separate summary",
+        "the publisher feed did not provide enough material",
+    )
+    for summary in summaries:
+        if len(_editorial_text_key(summary)) >= 25 and not _summary_repeats_title(title, summary):
+            if not any(marker in summary.casefold() for marker in generic_markers):
+                return True
+    return False
 
 
 def _build_display_stories(lang: str) -> list[dict[str, Any]]:
