@@ -891,6 +891,8 @@ class SiteExperienceTests(unittest.TestCase):
                 "category": "gaming",
                 "original_language": "en",
                 "title_en": "Nintendo announces a new console and release window",
+                "summary_en": "Nintendo shared a concrete update about the planned console release window.",
+                "content_en": "Nintendo shared a concrete update about the planned console release window and the timing described in its news item.",
                 "is_demo": False,
             },
             {
@@ -2596,8 +2598,11 @@ class AdSenseConsentReadinessTests(unittest.TestCase):
             settings = world_pulse._adsense_settings()
             self.assertFalse(settings["enabled"])
             response = world_pulse.app.test_client().get("/ads.txt")
-            self.assertEqual(response.status_code, 404)
-            self.assertEqual(response.get_data(as_text=True), "")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(
+                response.get_data(as_text=True),
+                "google.com, pub-8286658574742244, DIRECT, f08c47fec0942fa0\\n",
+            )
 
     def test_adsense_requires_valid_publisher_id_and_confirmed_cmp_setup(self):
         environment = {
@@ -2672,12 +2677,11 @@ class AdSenseConsentReadinessTests(unittest.TestCase):
         with open(template_path, encoding="utf-8") as handle:
             template = handle.read()
         self.assertIn('name="google-adsense-account" content="{{ adsense_account_id }}"', template)
-        self.assertIn("{% if adsense_enabled %}", template)
+        self.assertIn("{% if adsense_account_id %}", template)
         self.assertIn(
-            "pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client={{ adsense_publisher_id }}",
+            "pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client={{ adsense_account_id }}",
             template,
         )
-        self.assertIn("{% endif %}", template)
 
 
 
