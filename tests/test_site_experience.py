@@ -2601,7 +2601,7 @@ class AdSenseConsentReadinessTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(
                 response.get_data(as_text=True),
-                "google.com, pub-8286658574742244, DIRECT, f08c47fec0942fa0\\n",
+                "google.com, pub-8286658574742244, DIRECT, f08c47fec0942fa0\n",
             )
 
     def test_adsense_requires_valid_publisher_id_and_confirmed_cmp_setup(self):
