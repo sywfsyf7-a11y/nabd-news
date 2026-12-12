@@ -816,8 +816,22 @@ def _read_shared_display_cache(lang: str) -> tuple[list[dict[str, Any]], float, 
                 continue
             row = dict(item)
             # Shared display snapshots can survive longer than a worker process.
-            # Revalidate their language before returning them after a code upgrade.
-            if not _story_allowed_in_display_language(row, lang):
+            # Revalidate the source/display language before returning them after an upgrade.
+            # Older snapshots may not have the source metadata fields, so fall back to
+            # their normalized display-language and title rather than discarding them.
+            source_lang = str(row.get("original_language") or "").casefold()
+            display_lang = str(row.get("display_language") or "").casefold()
+            display_title = str(
+                row.get("title") or row.get(f"title_{lang}") or ""
+            ).strip()
+            invalid_language = (
+                source_lang in {"ar", "en"} and source_lang != lang
+            ) or (
+                display_lang in {"ar", "en"} and display_lang != lang
+            ) or (
+                bool(display_title) and not _text_matches_language(display_title, lang)
+            )
+            if invalid_language:
                 language_filter_applied = True
                 continue
             for key in ("published_at", "fetched_at", "image_checked_at"):
