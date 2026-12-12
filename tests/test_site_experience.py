@@ -298,9 +298,14 @@ class SiteExperienceTests(unittest.TestCase):
         source, _filename, _uptodate = world_pulse.app.jinja_env.loader.get_source(
             world_pulse.app.jinja_env, "index.html"
         )
-        self.assertIn("border border-slate-700 bg-ink p-5 text-white", source)
-        self.assertIn("text-rose-300", source)
-        self.assertNotIn("rounded-2xl border border-slate-200 bg-slate-50 p-5 sm:p-6", source)
+        metadata_marker = "{{ 'عن هذا الخبر' if lang == 'ar' else 'Story details' }}"
+        marker_pos = source.index(metadata_marker)
+        section_start = source.rfind("<section", 0, marker_pos)
+        section_end = source.index("</section>", marker_pos) + len("</section>")
+        metadata_section = source[section_start:section_end]
+        self.assertIn("border border-slate-700 bg-ink p-5 text-white", metadata_section)
+        self.assertIn("text-rose-300", metadata_section)
+        self.assertNotIn("bg-slate-50", metadata_section)
 
     def test_native_language_story_stays_on_native_interface_without_translation(self):
         row = {
