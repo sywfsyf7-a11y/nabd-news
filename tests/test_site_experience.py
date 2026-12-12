@@ -2690,10 +2690,12 @@ class AdSenseConsentReadinessTests(unittest.TestCase):
             template = handle.read()
         self.assertIn('name="google-adsense-account" content="{{ adsense_account_id }}"', template)
         self.assertIn("{% if adsense_account_id %}", template)
+        self.assertIn("{% if adsense_enabled %}", template)
         self.assertIn(
             "pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client={{ adsense_account_id }}",
             template,
         )
+        self.assertNotIn("adsbygoogle.js?client={{ adsense_account_id }}", template.split("{% if adsense_enabled %}", 1)[0])
 
 
 
