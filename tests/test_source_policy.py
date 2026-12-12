@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -26,6 +27,49 @@ class SourcePolicyTests(unittest.TestCase):
             world_pulse._source_domain_for_category("technology", "en", "news.unknown.test"),
             "",
         )
+
+    def test_shared_display_cache_filters_foreign_source_language_rows(self):
+        arabic_story = {
+            "slug": "arabic-cache-story",
+            "source_url": "https://aitnews.com/story",
+            "source_name": "AIT News",
+            "source_domain": "aitnews.com",
+            "category": "technology",
+            "original_language": "ar",
+            "title_ar": "تطور تقني جديد في المنطقة",
+            "summary_ar": "يعرض المصدر تفاصيل التطور التقني الجديد للمستخدمين.",
+            "content_ar": "يوضح التقرير تفاصيل إضافية عن التطور التقني الجديد والسياق الذي عرضه المصدر دون إضافة معلومات غير مؤكدة.",
+        }
+        english_story = {
+            "slug": "english-cache-story",
+            "source_url": "https://www.theverge.com/story",
+            "source_name": "The Verge",
+            "source_domain": "theverge.com",
+            "category": "technology",
+            "original_language": "en",
+            "title_en": "A new technology update is announced",
+            "summary_en": "The publisher describes a specific update to its technology product.",
+            "content_en": "The report describes the update and the context supplied by the publisher without adding unsupported claims or background details.",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = os.path.join(tmp, "display-cache.json")
+            with open(cache_path, "w", encoding="utf-8") as handle:
+                json.dump({
+                    "languages": {
+                        "ar": {
+                            "cached_at": world_pulse.time.time(),
+                            "stale": False,
+                            "stories": [arabic_story, english_story],
+                        }
+                    }
+                }, handle, ensure_ascii=False)
+            with patch.object(world_pulse, "_DISPLAY_SHARED_CACHE_PATH", cache_path):
+                cached = world_pulse._read_shared_display_cache("ar")
+
+        self.assertIsNotNone(cached)
+        stories, _age, stale = cached
+        self.assertEqual([row["slug"] for row in stories], ["arabic-cache-story"])
+        self.assertTrue(stale)
 
     def test_arabic_and_english_feeds_are_source_language_separated(self):
         arabic_story = {
