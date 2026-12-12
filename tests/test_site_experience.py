@@ -99,7 +99,7 @@ class SiteExperienceTests(unittest.TestCase):
         self.assertIn("gtag('config', 'G-8Y07BZZ16N');", template)
         self.assertEqual(template.count("G-8Y07BZZ16N"), 2)
         self.assertEqual(world_pulse.NEWS_REFRESH_MINUTES, 5)
-        self.assertEqual(world_pulse.NEWS_DISCOVERY_REFRESH_MINUTES, 30)
+        self.assertEqual(world_pulse.NEWS_DISCOVERY_REFRESH_MINUTES, 15)
         self.assertEqual(world_pulse.NEWS_RETRY_MINUTES, 5)
         self.assertEqual(world_pulse.MAX_QUEUE_ADDITIONS_PER_DISCOVERY, 3)
         self.assertEqual(world_pulse.MAX_ARTICLES_PER_REFRESH, 1)
