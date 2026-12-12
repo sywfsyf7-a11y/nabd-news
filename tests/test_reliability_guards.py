@@ -92,7 +92,25 @@ class StructuredEditorialResponseTests(unittest.TestCase):
 
 
 
-    def test_gemini_editorial_retries_authentication_with_secondary_configured_key(self):
+    def test_configured_gemini_keys_include_all_six_numbered_fallbacks(self):
+        environment = {
+            "GEMINI_API_KEY_1": "key-one",
+            "GEMINI_API_KEY_2": "key-two",
+            "GEMINI_API_KEY_3": "key-three",
+            "GEMINI_API_KEY_4": "key-four",
+            "GEMINI_API_KEY_5": "key-five",
+            "GEMINI_API_KEY_6": "key-six",
+            "GEMINI_API_KEY_BACKUP": "legacy-backup",
+        }
+        self.assertEqual(
+            world_pulse._configured_gemini_api_keys(environment),
+            (
+                "key-one", "key-two", "key-three", "key-four", "key-five",
+                "key-six", "legacy-backup",
+            ),
+        )
+
+    def test_gemini_editorial_tries_six_configured_keys_until_one_succeeds(self):
         story = {
             "index": 0,
             "title_ar": "عنوان عربي واضح",
@@ -102,19 +120,24 @@ class StructuredEditorialResponseTests(unittest.TestCase):
             "content_ar": "تتضمن المادة تفاصيل موجزة إضافية تدعمها المعلومات المتاحة من المصدر الأصلي.",
             "content_en": "The source provides additional concise details that support this brief and avoid adding unsupported claims.",
         }
+
         class AuthenticationError(Exception):
             status_code = 401
 
-        rejected_client = MagicMock()
-        rejected_client.models.generate_content.side_effect = AuthenticationError("invalid API credentials")
+        keys = tuple(f"key-{index}" for index in range(1, 7))
+        rejected_clients = [MagicMock() for _ in range(5)]
+        for client in rejected_clients:
+            client.models.generate_content.side_effect = AuthenticationError("invalid API credentials")
         accepted_client = MagicMock()
         accepted_client.models.generate_content.return_value = SimpleNamespace(
             text=json.dumps({"stories": [story]}, ensure_ascii=False)
         )
-        clients = {"revoked-key": rejected_client, "backup-key": accepted_client}
+        clients = [*rejected_clients, accepted_client]
+        attempted_keys = []
 
         def make_client(*, api_key, http_options):
-            return clients[api_key]
+            attempted_keys.append(api_key)
+            return clients[len(attempted_keys) - 1]
 
         article = {
             "source_url": "https://example.test/story",
@@ -125,14 +148,17 @@ class StructuredEditorialResponseTests(unittest.TestCase):
             "original_language": "en",
         }
         with patch.object(world_pulse.genai, "Client", side_effect=make_client):
-            with patch.object(world_pulse, "GEMINI_API_KEYS", ("revoked-key", "backup-key")):
-                with patch.object(world_pulse, "GEMINI_API_KEY", "revoked-key"):
-                    with patch.object(world_pulse, "_shared_gemini_cooldown_remaining", return_value=(0, "")):
-                        with patch.object(world_pulse, "_persist_shared_gemini_cooldown", return_value=True):
-                            result = world_pulse._translate_batch([article])
+            with patch.object(world_pulse, "GEMINI_API_KEYS", keys):
+                with patch.object(world_pulse, "GEMINI_API_KEY", keys[0]):
+                    with patch.object(world_pulse, "MAX_GEMINI_API_CALLS_PER_REFRESH", 6):
+                        with patch.object(world_pulse, "_shared_gemini_cooldown_remaining", return_value=(0, "")):
+                            with patch.object(world_pulse, "_persist_shared_gemini_cooldown", return_value=True):
+                                result = world_pulse._translate_batch([article])
 
         self.assertEqual(result[0]["title_en"], "A clear English headline")
-        rejected_client.models.generate_content.assert_called_once()
+        self.assertEqual(tuple(attempted_keys), keys)
+        for client in rejected_clients:
+            client.models.generate_content.assert_called_once()
         accepted_client.models.generate_content.assert_called_once()
 
 class PersistentArchiveStabilityTests(unittest.TestCase):
