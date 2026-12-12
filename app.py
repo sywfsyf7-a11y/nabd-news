@@ -6305,11 +6305,11 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                     fields[key] = _clean_text(story.get(key, ""), 1800)
                 for key in ("content_ar", "content_en"):
                     body = html.unescape(str(story.get(key, "") or ""))
-                    body = re.sub(r"(?is)<(script|style).*?>.*?</\\1>", " ", body)
+                    body = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", body)
                     body = re.sub(r"<[^>]+>", " ", body)
-                    body = re.sub(r"[ \\t]+", " ", body)
-                    body = re.sub(r" *\\n *", "\\n", body)
-                    body = re.sub(r"\\n{3,}", "\\n\\n", body).strip()
+                    body = re.sub(r"[ \t]+", " ", body)
+                    body = re.sub(r" *\n *", "\n", body)
+                    body = re.sub(r"\n{3,}", "\n\n", body).strip()
                     fields[key] = body[:12000]
                 required = ("title_ar", "title_en", "summary_ar", "summary_en")
                 if (
