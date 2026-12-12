@@ -6391,7 +6391,6 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
     return result
 
 def _reading_minutes(article: dict[str, Any]) -> int:
-def _reading_minutes(article: dict[str, Any]) -> int:
     text = " ".join(str(article.get(key, "")) for key in (
         "title_ar", "title_en", "summary_ar", "summary_en", "content_ar", "content_en"
     ))
