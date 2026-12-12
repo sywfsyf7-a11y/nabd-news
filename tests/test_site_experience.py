@@ -303,7 +303,7 @@ class SiteExperienceTests(unittest.TestCase):
         section_start = source.rfind("<section", 0, marker_pos)
         section_end = source.index("</section>", marker_pos) + len("</section>")
         metadata_section = source[section_start:section_end]
-        self.assertIn("border border-slate-700 bg-ink p-5 text-white", metadata_section)
+        self.assertIn("border border-white/10 bg-ink p-5 text-white", metadata_section)
         self.assertIn("text-rose-300", metadata_section)
         self.assertNotIn("bg-slate-50", metadata_section)
 
