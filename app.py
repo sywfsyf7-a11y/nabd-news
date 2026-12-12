@@ -133,18 +133,10 @@ GEMINI_TIMEOUT_SECONDS = max(8, min(45, int(os.getenv("GEMINI_TIMEOUT_SECONDS", 
 # One initial request and at most one fallback request for the single story being processed.
 MAX_GEMINI_API_CALLS_PER_REFRESH = 2
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "syfsywf86@gmail.com").strip() or "syfsywf86@gmail.com"
-GEMINI_API_KEY = (
-    os.getenv("GEMINI_API_KEY", "").strip()
-    or os.getenv("GEMINI_API_KEY_1", "").strip()
-    or os.getenv("GEMINI_API_KEY_2", "").strip()
-    or os.getenv("GEMINI_API_KEY_BACKUP", "").strip()
-    or os.getenv("GOOGLE_API_KEY", "").strip()
-)
-GEMINI_IMAGE_API_KEYS = tuple(dict.fromkeys(
+GEMINI_API_KEYS = tuple(dict.fromkeys(
     value.strip()
     for value in (
-        os.getenv("GEMINI_IMAGE_API_KEY", ""),
-        GEMINI_API_KEY,
+        os.getenv("GEMINI_API_KEY", ""),
         os.getenv("GEMINI_API_KEY_1", ""),
         os.getenv("GEMINI_API_KEY_2", ""),
         os.getenv("GEMINI_API_KEY_BACKUP", ""),
@@ -152,6 +144,26 @@ GEMINI_IMAGE_API_KEYS = tuple(dict.fromkeys(
     )
     if value and value.strip()
 ))
+GEMINI_API_KEY = GEMINI_API_KEYS[0] if GEMINI_API_KEYS else ""
+GEMINI_IMAGE_API_KEYS = tuple(dict.fromkeys(
+    value.strip()
+    for value in (
+        os.getenv("GEMINI_IMAGE_API_KEY", ""),
+        *GEMINI_API_KEYS,
+    )
+    if value and value.strip()
+))
+# Store cooldowns under a one-way fingerprint of the configured credentials. When the
+# owner rotates a revoked key, the new credential set can be tested immediately without
+# inheriting an authentication cooldown written by the old key.
+_GEMINI_CREDENTIAL_FINGERPRINT = (
+    hashlib.sha256("\0".join(sorted(set((*GEMINI_API_KEYS, *GEMINI_IMAGE_API_KEYS)))).encode("utf-8")).hexdigest()[:16]
+    if GEMINI_API_KEYS or GEMINI_IMAGE_API_KEYS else "unconfigured"
+)
+GEMINI_IMAGE_COOLDOWN_STATE_KEY = f"gemini_image_cooldown:{_GEMINI_CREDENTIAL_FINGERPRINT}"
+
+def _gemini_auth_cooldown_state_key(model: str) -> str:
+    return f"gemini_auth_cooldown:{_GEMINI_CREDENTIAL_FINGERPRINT}:{model}"
 NEWS_REFRESH_WEBHOOK_TOKEN = os.getenv("NEWS_REFRESH_WEBHOOK_TOKEN", "").strip()
 # Hard cap: process exactly one queued story per publishing tick, regardless of stale Render env overrides.
 MAX_ARTICLES_PER_REFRESH = 1
@@ -684,13 +696,18 @@ def _has_complete_display_translation(row: dict[str, Any], lang: str) -> bool:
 
 
 def _story_allowed_in_display_language(row: dict[str, Any], lang: str) -> bool:
-    """Allow verified Arabic and English sources in the shared feed.
+    """Keep Arabic and English feeds source-language separated.
 
-    _normalise_story uses a complete, script-validated translation when available.
-    Otherwise it clearly marks and displays the original-language text instead of
-    hiding the story or presenting an incomplete translation.
+    A story belongs on the Arabic feed only when the publisher's source language is
+    Arabic, and likewise for English. The archive remains bilingual and untouched;
+    this filter controls only public presentation so untranslated source text cannot
+    leak into the other language's news section.
     """
-    return _row_allowed_on_language_site(row, lang)
+    return (
+        lang in {"ar", "en"}
+        and str(row.get("original_language") or "").casefold() == lang
+        and _row_allowed_on_language_site(row, lang)
+    )
 
 
 LICENSE_REQUIRED_SOURCE_NAMES = (
@@ -4248,7 +4265,7 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
         now = time.monotonic()
         if now < _GEMINI_RATE_LIMIT_UNTIL or now < _GEMINI_TRANSIENT_ERROR_UNTIL:
             return {}
-    shared_remaining, shared_reason = _shared_gemini_cooldown_remaining("gemini_image_cooldown")
+    shared_remaining, shared_reason = _shared_gemini_cooldown_remaining(GEMINI_IMAGE_COOLDOWN_STATE_KEY)
     if shared_remaining > 0:
         deadline = time.monotonic() + shared_remaining
         with _GEMINI_STATUS_LOCK:
@@ -4373,7 +4390,7 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
                 "rate_limited_429" if rate_limited
                 else "transient_server_error" if transient_server_error
                 else "authentication_error",
-                state_key="gemini_image_cooldown",
+                state_key=GEMINI_IMAGE_COOLDOWN_STATE_KEY,
             )
         return {}
 
@@ -4629,7 +4646,7 @@ def _reserve_gemini_image_slots(pending_count: int) -> int:
         )
         return 0
 
-    shared_image_remaining, shared_image_reason = _shared_gemini_cooldown_remaining("gemini_image_cooldown")
+    shared_image_remaining, shared_image_reason = _shared_gemini_cooldown_remaining(GEMINI_IMAGE_COOLDOWN_STATE_KEY)
     if shared_image_remaining > 0:
         logger.info(
             "Gemini image slots unavailable due to shared cooldown (%s, about %d seconds remaining)",
@@ -5906,7 +5923,7 @@ def _is_gemini_auth_error(exc: Exception) -> bool:
         or "authenticationerror" in type(exc).__name__.casefold()
         or any(marker in detail for marker in (
             "unauthenticated", "permission_denied", "api_key_invalid",
-            "invalid api key", "authentication credentials",
+            "invalid api key", "api key not valid", "authentication credentials",
         ))
     )
 
@@ -6098,23 +6115,27 @@ def _editorial_batch_response_complete(
 
 def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, str]]:
     global _GEMINI_RATE_LIMIT_UNTIL, _GEMINI_TRANSIENT_ERROR_UNTIL
-    if not raw_articles or not GEMINI_API_KEY or genai is None or types is None:
+    api_keys = tuple(dict.fromkeys(value for value in (*GEMINI_API_KEYS, GEMINI_API_KEY) if value))
+    if not raw_articles or not api_keys or genai is None or types is None:
         return {}
     primary_model = GEMINI_MODEL
-    # Production logs showed 3.1-flash-lite succeeding while 3.8-flash returned 503.
-    # Prefer the proven healthy alternate first; retain the other configured model as
-    # the final fallback and keep the strict per-refresh API-call budget unchanged.
+    # Keep the model failover order bounded and independent of credential rotation.
     configured_models = list(dict.fromkeys(
         model for model in (GEMINI_MODEL, GEMINI_FALLBACK_MODEL_2, GEMINI_FALLBACK_MODEL)
         if model
     ))
-    # Each model has an independent persisted cooldown. Pick the first model not in
-    # cooldown at the start of the refresh; on a 429/5xx, the bounded loop below moves
-    # to the next healthy model without restarting the whole news-ingestion job.
+
+    def model_cooldown(candidate_model: str) -> tuple[int, str]:
+        remaining, reason = _shared_gemini_cooldown_remaining(f"gemini_cooldown:{candidate_model}")
+        auth_remaining, auth_reason = _shared_gemini_cooldown_remaining(
+            _gemini_auth_cooldown_state_key(candidate_model)
+        )
+        return (remaining, reason) if remaining >= auth_remaining else (auth_remaining, auth_reason)
+
     initial_model = ""
     cooling_models: list[tuple[str, int, str]] = []
     for candidate_model in configured_models:
-        remaining, reason = _shared_gemini_cooldown_remaining(f"gemini_cooldown:{candidate_model}")
+        remaining, reason = model_cooldown(candidate_model)
         if remaining <= 0:
             initial_model = candidate_model
             break
@@ -6132,11 +6153,10 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
         )
 
     result: dict[int, dict[str, str]] = {}
-    # Six stories per request keeps twelve-story refreshes within the existing bounded
-    # API budget. Structured outputs plus concise bodies reduce truncation and malformed JSON.
+    # Six stories per request keeps the existing API budget bounded.
     batch_size = 6
-    client = None
     api_calls_used = 0
+    preferred_api_key = api_keys[0]
 
     for batch_start in range(0, len(raw_articles), batch_size):
         if api_calls_used >= MAX_GEMINI_API_CALLS_PER_REFRESH:
@@ -6160,29 +6180,19 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
         ]
         prompt = _build_editorial_prompt(payload)
         active_model = initial_model
-        primary_error: Exception | None = None
-        primary_error_model: str | None = None
         stories: list[dict[str, Any]] | None = None
         last_model_error: Exception | None = None
         try:
-            if client is None:
-                # SDK retries are disabled so the explicit per-refresh API-call budget is real.
-                client = genai.Client(
-                    api_key=GEMINI_API_KEY,
-                    http_options=types.HttpOptions(
-                        timeout=GEMINI_TIMEOUT_SECONDS * 1000,
-                        retry_options=types.HttpRetryOptions(attempts=1),
-                    ),
-                )
             generation_config = types.GenerateContentConfig(
                 response_mime_type="application/json",
                 response_schema=EDITORIAL_RESPONSE_SCHEMA,
                 temperature=0.2,
                 max_output_tokens=4096,
             )
-            # A syntactically invalid response is treated like a failed model attempt:
-            # cool that model briefly, then try a different configured model if budget permits.
             batch_models = [active_model] + [model for model in configured_models if model != active_model]
+            batch_api_keys = [preferred_api_key] + [key for key in api_keys if key != preferred_api_key]
+            auth_failed_all_credentials = False
+
             for candidate_model in batch_models:
                 if api_calls_used >= MAX_GEMINI_API_CALLS_PER_REFRESH:
                     logger.warning(
@@ -6190,9 +6200,7 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                         api_calls_used, MAX_GEMINI_API_CALLS_PER_REFRESH,
                     )
                     break
-                candidate_cooldown, candidate_reason = _shared_gemini_cooldown_remaining(
-                    f"gemini_cooldown:{candidate_model}"
-                )
+                candidate_cooldown, candidate_reason = model_cooldown(candidate_model)
                 if candidate_cooldown > 0:
                     logger.info(
                         "Gemini model skipped in cooldown (model=%s reason=%s remaining=%ds)",
@@ -6201,52 +6209,78 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                     continue
 
                 active_model = candidate_model
-                api_calls_used += 1
-                try:
-                    response = client.models.generate_content(
-                        model=active_model,
-                        contents=prompt,
-                        config=generation_config,
-                    )
-                    candidate_stories = _parse_editorial_response_text(getattr(response, "text", ""))
-                    if not _editorial_batch_response_complete(candidate_stories, batch_start, batch_end):
-                        raise _InvalidEditorialResponse("Gemini response omitted or emptied one or more stories")
-                    stories = candidate_stories
-                    last_model_error = None
-                    if active_model != primary_model:
-                        # Reuse the model that produced a valid response for remaining batches.
-                        initial_model = active_model
-                    break
-                except Exception as model_exc:
-                    is_rate_limited = _is_gemini_rate_limit_error(model_exc)
-                    is_transient = _is_gemini_transient_server_error(model_exc)
-                    is_invalid_response = isinstance(model_exc, _InvalidEditorialResponse)
-                    if not (is_rate_limited or is_transient or is_invalid_response):
-                        raise
-                    last_model_error = model_exc
-                    if active_model == primary_model:
-                        primary_error = model_exc
-                        primary_error_model = active_model
-                    if is_invalid_response:
-                        _persist_shared_gemini_cooldown(
-                            "invalid_response",
-                            state_key=f"gemini_cooldown:{active_model}",
+                auth_failed_all_credentials = False
+                for key_index, api_key in enumerate(batch_api_keys):
+                    if api_calls_used >= MAX_GEMINI_API_CALLS_PER_REFRESH:
+                        break
+                    api_calls_used += 1
+                    try:
+                        # SDK retries are disabled so the per-refresh API-call budget is real.
+                        client = genai.Client(
+                            api_key=api_key,
+                            http_options=types.HttpOptions(
+                                timeout=GEMINI_TIMEOUT_SECONDS * 1000,
+                                retry_options=types.HttpRetryOptions(attempts=1),
+                            ),
                         )
-                        logger.warning(
-                            "Gemini model returned unusable structured JSON (model=%s); trying another model if budget permits",
-                            active_model,
+                        response = client.models.generate_content(
+                            model=active_model,
+                            contents=prompt,
+                            config=generation_config,
                         )
-                        continue
+                        candidate_stories = _parse_editorial_response_text(getattr(response, "text", ""))
+                        if not _editorial_batch_response_complete(candidate_stories, batch_start, batch_end):
+                            raise _InvalidEditorialResponse("Gemini response omitted or emptied one or more stories")
+                        stories = candidate_stories
+                        preferred_api_key = api_key
+                        last_model_error = None
+                        if active_model != primary_model:
+                            # Reuse the model that produced a valid response for remaining batches.
+                            initial_model = active_model
+                        break
+                    except Exception as model_exc:
+                        if _is_gemini_auth_error(model_exc):
+                            last_model_error = model_exc
+                            logger.warning(
+                                "Gemini editorial credential rejected; trying configured fallback (%d/%d, status=%s code=%s)",
+                                key_index + 1, len(batch_api_keys),
+                                getattr(model_exc, "status_code", None) or "unknown",
+                                getattr(model_exc, "code", None) or "unknown",
+                            )
+                            if key_index < len(batch_api_keys) - 1 and api_calls_used < MAX_GEMINI_API_CALLS_PER_REFRESH:
+                                continue
+                            auth_failed_all_credentials = True
+                            break
 
-                    failure_reason = "rate_limited_429" if is_rate_limited else "transient_server_error"
-                    _persist_shared_gemini_cooldown(
-                        failure_reason, state_key=f"gemini_cooldown:{active_model}"
-                    )
-                    logger.warning(
-                        "Gemini model failed (model=%s error=%s); trying next configured model if budget permits",
-                        active_model,
-                        "429" if is_rate_limited else "5xx",
-                    )
+                        is_rate_limited = _is_gemini_rate_limit_error(model_exc)
+                        is_transient = _is_gemini_transient_server_error(model_exc)
+                        is_invalid_response = isinstance(model_exc, _InvalidEditorialResponse)
+                        if not (is_rate_limited or is_transient or is_invalid_response):
+                            raise
+                        last_model_error = model_exc
+                        if is_invalid_response:
+                            _persist_shared_gemini_cooldown(
+                                "invalid_response",
+                                state_key=f"gemini_cooldown:{active_model}",
+                            )
+                            logger.warning(
+                                "Gemini model returned unusable structured JSON (model=%s); trying another model if budget permits",
+                                active_model,
+                            )
+                        else:
+                            failure_reason = "rate_limited_429" if is_rate_limited else "transient_server_error"
+                            _persist_shared_gemini_cooldown(
+                                failure_reason, state_key=f"gemini_cooldown:{active_model}"
+                            )
+                            logger.warning(
+                                "Gemini model failed (model=%s error=%s); trying next configured model if budget permits",
+                                active_model,
+                                "429" if is_rate_limited else "5xx",
+                            )
+                        break
+
+                if stories is not None or auth_failed_all_credentials:
+                    break
 
             if stories is None:
                 if last_model_error is not None:
@@ -6271,11 +6305,11 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                     fields[key] = _clean_text(story.get(key, ""), 1800)
                 for key in ("content_ar", "content_en"):
                     body = html.unescape(str(story.get(key, "") or ""))
-                    body = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", body)
+                    body = re.sub(r"(?is)<(script|style).*?>.*?</\\1>", " ", body)
                     body = re.sub(r"<[^>]+>", " ", body)
-                    body = re.sub(r"[ \t]+", " ", body)
-                    body = re.sub(r" *\n *", "\n", body)
-                    body = re.sub(r"\n{3,}", "\n\n", body).strip()
+                    body = re.sub(r"[ \\t]+", " ", body)
+                    body = re.sub(r" *\\n *", "\\n", body)
+                    body = re.sub(r"\\n{3,}", "\\n\\n", body).strip()
                     fields[key] = body[:12000]
                 required = ("title_ar", "title_en", "summary_ar", "summary_en")
                 if (
@@ -6293,6 +6327,7 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
         except Exception as exc:
             rate_limited = _is_gemini_rate_limit_error(exc)
             transient_server_error = _is_gemini_transient_server_error(exc)
+            authentication_error = _is_gemini_auth_error(exc)
             cooldown_until = None
             if rate_limited:
                 _GEMINI_RATE_LIMIT_UNTIL = max(
@@ -6306,21 +6341,29 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                     time.monotonic() + GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES * 60,
                 )
                 cooldown_until = (datetime.now(timezone.utc) + timedelta(minutes=GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES)).isoformat()
+            elif authentication_error:
+                cooldown_until = (
+                    datetime.now(timezone.utc) + timedelta(minutes=GEMINI_AUTH_ERROR_COOLDOWN_MINUTES)
+                ).isoformat()
             error_type = (
                 "rate_limited_429" if rate_limited
                 else "transient_server_error" if transient_server_error
+                else "authentication_error" if authentication_error
                 else type(exc).__name__
             )
             logger.warning(
-                "Gemini editorial enrichment failed (model=%s batch=%d-%d error=%s rate_limited=%s transient_server_error=%s)",
-                active_model, batch_start, batch_end - 1, type(exc).__name__, rate_limited, transient_server_error,
+                "Gemini editorial enrichment failed (model=%s batch=%d-%d error=%s status=%s code=%s rate_limited=%s transient_server_error=%s authentication_error=%s configured_keys=%d)",
+                active_model, batch_start, batch_end - 1, type(exc).__name__,
+                getattr(exc, "status_code", None) or "unknown",
+                getattr(exc, "code", None) or "unknown",
+                rate_limited, transient_server_error, authentication_error, len(api_keys),
             )
             with _GEMINI_STATUS_LOCK:
                 _LAST_GEMINI_ERROR.update({
                     "stage": "editorial",
                     "type": error_type,
                     "at": datetime.now(timezone.utc).isoformat(),
-                    "cooldown_until": cooldown_until if (rate_limited or transient_server_error) else _LAST_GEMINI_ERROR.get("cooldown_until"),
+                    "cooldown_until": cooldown_until if (rate_limited or transient_server_error or authentication_error) else _LAST_GEMINI_ERROR.get("cooldown_until"),
                 })
             if rate_limited or transient_server_error:
                 cooldown_minutes = GEMINI_429_COOLDOWN_MINUTES if rate_limited else GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES
@@ -6331,6 +6374,15 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                     "Gemini request circuit breaker enabled for %d minutes after %s; shared cooldown saved for all workers; source-language news and image search will continue",
                     cooldown_minutes, reason,
                 )
+            elif authentication_error:
+                _persist_shared_gemini_cooldown(
+                    "authentication_error",
+                    state_key=_gemini_auth_cooldown_state_key(active_model),
+                )
+                logger.warning(
+                    "Gemini editorial models paused for %d minutes after all configured credentials were rejected; update the API key in Render to resume translations",
+                    GEMINI_AUTH_ERROR_COOLDOWN_MINUTES,
+                )
                 break
     logger.info(
         "Gemini editorial pass complete: api_calls=%d max_calls=%d translated_stories=%d queued_stories=%d",
@@ -6338,6 +6390,7 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
     )
     return result
 
+def _reading_minutes(article: dict[str, Any]) -> int:
 def _reading_minutes(article: dict[str, Any]) -> int:
     text = " ".join(str(article.get(key, "")) for key in (
         "title_ar", "title_en", "summary_ar", "summary_en", "content_ar", "content_en"
@@ -8128,10 +8181,11 @@ def article(slug: str):
             # Preserve valid archive bookmarks without rendering text in the wrong language.
             # When an old bookmark lacks a complete approved translation, send the reader to
             # its saved original publisher instead of rendering a mixed-language detail page.
-            if (
-                stored_language != lang
-                and not _has_complete_display_translation(stored, lang)
-            ):
+            if stored_language != lang:
+                # Keep old bookmarks useful without placing an English-source story
+                # inside the Arabic feed (or vice versa), even when a legacy translation
+                # exists. The durable article remains in the archive and the reader can
+                # still open its original publisher.
                 return redirect(str(stored.get("source_url") or "/"), code=302)
             corrected_category = _display_category(stored, lang)
             if corrected_category != stored.get("category"):
