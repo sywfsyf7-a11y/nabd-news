@@ -27,7 +27,7 @@ class SourcePolicyTests(unittest.TestCase):
             "",
         )
 
-    def test_combined_feed_includes_both_native_languages_and_keeps_publisher_policy(self):
+    def test_arabic_and_english_feeds_are_source_language_separated(self):
         arabic_story = {
             "category": "technology",
             "original_language": "ar",
@@ -40,7 +40,8 @@ class SourcePolicyTests(unittest.TestCase):
             "content_ar": "تفاصيل موثقة للخبر باللغة العربية تتضمن سياقاً إضافياً من المقتطف المتاح دون إضافة معلومات غير مؤكدة.",
             "content_en": "",
         }
-        # Source-level eligibility is separate from public feed language separation.
+        # The curated publisher allowlist validates source/category policy, while
+        # public display policy separately limits each interface to its source language.
         self.assertTrue(world_pulse._row_allowed_on_language_site(arabic_story, "ar"))
         self.assertTrue(world_pulse._row_allowed_on_language_site(arabic_story, "en"))
         self.assertTrue(world_pulse._story_allowed_in_display_language(arabic_story, "ar"))
@@ -67,7 +68,8 @@ class SourcePolicyTests(unittest.TestCase):
         self.assertTrue(world_pulse._story_allowed_in_display_language(english_story, "en"))
         self.assertFalse(world_pulse._story_allowed_in_display_language(english_story, "ar"))
 
-        # A complete translation still does not change the feed's source-language rule.
+        # A verified translation is kept in the archive, but it does not move a
+        # foreign-language source into the other language's public feed.
         translated_arabic = dict(
             arabic_story,
             title_en="New technology update",
@@ -80,7 +82,6 @@ class SourcePolicyTests(unittest.TestCase):
         )
         self.assertFalse(world_pulse._story_allowed_in_display_language(translated_arabic, "en"))
 
-        # Headline-only publishers remain native-language headline/link entries.
         headline_only = dict(
             english_story,
             category="world",
@@ -98,7 +99,7 @@ class SourcePolicyTests(unittest.TestCase):
         self.assertFalse(world_pulse._row_allowed_on_language_site(unapproved, "en"))
 
 
-    def test_combined_display_pool_falls_back_to_native_language_without_mixing_scripts(self):
+    def test_display_pools_contain_only_their_source_language(self):
         arabic_body = (
             "يوضح المصدر التطور الأساسي والسياق المتاح بشأن الموضوع. وتعرض هذه المادة المعلومات "
             "المؤكدة من الناشر فقط، ولا تضيف أرقاماً أو تواريخ أو تصريحات أو خلفيات غير موثقة. "
@@ -171,25 +172,12 @@ class SourcePolicyTests(unittest.TestCase):
 
         arabic_slugs = {story["slug"] for story in arabic}
         english_slugs = {story["slug"] for story in english}
-        expected = {"ar-translated", "ar-only", "en-translated", "en-only", "bbc-headline"}
-        self.assertEqual(arabic_slugs, expected)
-        self.assertEqual(english_slugs, expected)
-        # The UI may combine native-language stories, but each title must match the
-        # actual display language selected by the validated translation/fallback logic.
-        self.assertTrue(all(
-            world_pulse._text_matches_language(story["title"], story["display_language"])
-            for story in arabic
-        ))
-        self.assertTrue(all(
-            world_pulse._text_matches_language(story["title"], story["display_language"])
-            for story in english
-        ))
-        arabic_fallback = next(story for story in arabic if story["slug"] == "en-only")
-        self.assertEqual(arabic_fallback["display_language"], "en")
-        self.assertTrue(arabic_fallback["translation_fallback"])
-        english_fallback = next(story for story in english if story["slug"] == "ar-only")
-        self.assertEqual(english_fallback["display_language"], "ar")
-        self.assertTrue(english_fallback["translation_fallback"])
+        self.assertEqual(arabic_slugs, {"ar-translated", "ar-only"})
+        self.assertEqual(english_slugs, {"en-translated", "en-only", "bbc-headline"})
+        self.assertTrue(all(story["original_language"] == "ar" for story in arabic))
+        self.assertTrue(all(story["display_language"] == "ar" for story in arabic))
+        self.assertTrue(all(story["original_language"] == "en" for story in english))
+        self.assertTrue(all(story["display_language"] == "en" for story in english))
 
 
     def test_requested_editorial_priorities_are_allowlisted_by_section_and_language(self):
