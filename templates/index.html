@@ -60,7 +60,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <noscript><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
   <link href="{{ url_for('static', filename='css/site.css') }}" rel="stylesheet">
-  {% if adsense_account_id %}
+  {% if adsense_enabled %}
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client={{ adsense_account_id }}" crossorigin="anonymous"></script>
   {% endif %}
   <script>
@@ -487,24 +487,24 @@
             {% endif %}
           </div>
           <aside class="border-t border-slate-100 pt-8 lg:sticky lg:top-24 lg:self-start lg:border-t-0 lg:border-s {{ 'lg:ps-8' if lang == 'ar' else 'lg:pl-8' }} lg:pt-0">
-            <section class="mb-8 rounded-2xl border border-slate-200 bg-slate-50 p-5 sm:p-6">
-              <p class="mb-4 text-xs font-extrabold uppercase tracking-[.16em] text-pulse">{{ 'عن هذا الخبر' if lang == 'ar' else 'Story details' }}</p>
+            <section class="mb-8 rounded-2xl border border-white/10 bg-ink p-5 text-white shadow-soft sm:p-6">
+              <p class="mb-5 text-xs font-extrabold uppercase tracking-[.16em] text-rose-300">{{ 'عن هذا الخبر' if lang == 'ar' else 'Story details' }}</p>
               <dl class="space-y-4">
-                <div>
-                  <dt class="mb-1 text-[11px] font-semibold text-slate-400">{{ ui.source }}</dt>
-                  <dd class="text-sm font-extrabold leading-6 text-ink">{{ article.source_name or ui.source }}</dd>
+                <div class="border-b border-white/10 pb-4">
+                  <dt class="mb-1 text-[11px] font-semibold text-slate-300">{{ ui.source }}</dt>
+                  <dd class="text-sm font-extrabold leading-6 text-white">{{ article.source_name or ui.source }}</dd>
+                </div>
+                <div class="border-b border-white/10 pb-4">
+                  <dt class="mb-1 text-[11px] font-semibold text-slate-300">{{ ui.published }}</dt>
+                  <dd class="text-sm font-bold text-white">{{ article.published_label }}</dd>
+                </div>
+                <div class="border-b border-white/10 pb-4">
+                  <dt class="mb-1 text-[11px] font-semibold text-slate-300">{{ 'لغة المصدر' if lang == 'ar' else 'Source language' }}</dt>
+                  <dd class="text-sm font-bold text-white">{{ 'العربية' if article.original_language == 'ar' else 'English' }}</dd>
                 </div>
                 <div>
-                  <dt class="mb-1 text-[11px] font-semibold text-slate-400">{{ ui.published }}</dt>
-                  <dd class="text-sm font-bold text-slate-700">{{ article.published_label }}</dd>
-                </div>
-                <div>
-                  <dt class="mb-1 text-[11px] font-semibold text-slate-400">{{ 'لغة المصدر' if lang == 'ar' else 'Source language' }}</dt>
-                  <dd class="text-sm font-bold text-slate-700">{{ 'العربية' if article.original_language == 'ar' else 'English' }}</dd>
-                </div>
-                <div>
-                  <dt class="mb-1 text-[11px] font-semibold text-slate-400">{{ ui.read_time }}</dt>
-                  <dd class="text-sm font-bold text-slate-700">{{ article.read_minutes }}</dd>
+                  <dt class="mb-1 text-[11px] font-semibold text-slate-300">{{ ui.read_time }}</dt>
+                  <dd class="text-sm font-bold text-white">{{ article.read_minutes }}</dd>
                 </div>
               </dl>
             </section>

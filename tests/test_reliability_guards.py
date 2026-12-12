@@ -92,6 +92,49 @@ class StructuredEditorialResponseTests(unittest.TestCase):
 
 
 
+    def test_gemini_editorial_retries_authentication_with_secondary_configured_key(self):
+        story = {
+            "index": 0,
+            "title_ar": "عنوان عربي واضح",
+            "title_en": "A clear English headline",
+            "summary_ar": "هذا ملخص عربي مستقل يتضمن تفاصيل تدعمها المادة الأصلية.",
+            "summary_en": "This is a distinct English summary grounded in the original source material.",
+            "content_ar": "تتضمن المادة تفاصيل موجزة إضافية تدعمها المعلومات المتاحة من المصدر الأصلي.",
+            "content_en": "The source provides additional concise details that support this brief and avoid adding unsupported claims.",
+        }
+        class AuthenticationError(Exception):
+            status_code = 401
+
+        rejected_client = MagicMock()
+        rejected_client.models.generate_content.side_effect = AuthenticationError("invalid API credentials")
+        accepted_client = MagicMock()
+        accepted_client.models.generate_content.return_value = SimpleNamespace(
+            text=json.dumps({"stories": [story]}, ensure_ascii=False)
+        )
+        clients = {"revoked-key": rejected_client, "backup-key": accepted_client}
+
+        def make_client(*, api_key, http_options):
+            return clients[api_key]
+
+        article = {
+            "source_url": "https://example.test/story",
+            "source_name": "Example News",
+            "category": "world",
+            "original_title": "A verified headline",
+            "original_summary": "A concise publisher excerpt with enough context.",
+            "original_language": "en",
+        }
+        with patch.object(world_pulse.genai, "Client", side_effect=make_client):
+            with patch.object(world_pulse, "GEMINI_API_KEYS", ("revoked-key", "backup-key")):
+                with patch.object(world_pulse, "GEMINI_API_KEY", "revoked-key"):
+                    with patch.object(world_pulse, "_shared_gemini_cooldown_remaining", return_value=(0, "")):
+                        with patch.object(world_pulse, "_persist_shared_gemini_cooldown", return_value=True):
+                            result = world_pulse._translate_batch([article])
+
+        self.assertEqual(result[0]["title_en"], "A clear English headline")
+        rejected_client.models.generate_content.assert_called_once()
+        accepted_client.models.generate_content.assert_called_once()
+
 class PersistentArchiveStabilityTests(unittest.TestCase):
     def test_database_outage_uses_last_successful_archive_snapshot(self):
         snapshot = [
@@ -179,8 +222,21 @@ class AdSenseVerificationTests(unittest.TestCase):
             template = handle.read()
         self.assertIn('name="google-adsense-account"', template)
         self.assertIn("{% if adsense_account_id %}", template)
+        self.assertIn("{% if adsense_enabled %}\n  <script async", template)
         self.assertIn("adsbygoogle.js?client={{ adsense_account_id }}", template)
         self.assertFalse(values["adsense_enabled"])
+
+
+    def test_ads_txt_returns_the_exact_google_seller_record(self):
+        with patch.dict("os.environ", {"ADSENSE_PUBLISHER_ID": "ca-pub-8286658574742244"}, clear=False):
+            response = world_pulse.app.test_client().get("/ads.txt")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.get_data(as_text=True),
+            "google.com, pub-8286658574742244, DIRECT, f08c47fec0942fa0\n",
+        )
+        self.assertTrue(response.mimetype.startswith("text/plain"))
 
 
 if __name__ == "__main__":

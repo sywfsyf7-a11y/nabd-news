@@ -294,6 +294,19 @@ class SiteExperienceTests(unittest.TestCase):
         self.assertEqual(result["image_license_url"], "https://creativecommons.org/publicdomain/zero/1.0/")
         self.assertEqual(result["image_provider_url"], "https://www.metmuseum.org/art/collection/search/123")
 
+    def test_article_metadata_card_has_clear_dark_high_contrast_style(self):
+        source, _filename, _uptodate = world_pulse.app.jinja_env.loader.get_source(
+            world_pulse.app.jinja_env, "index.html"
+        )
+        metadata_marker = "{{ 'عن هذا الخبر' if lang == 'ar' else 'Story details' }}"
+        marker_pos = source.index(metadata_marker)
+        section_start = source.rfind("<section", 0, marker_pos)
+        section_end = source.index("</section>", marker_pos) + len("</section>")
+        metadata_section = source[section_start:section_end]
+        self.assertIn("border border-white/10 bg-ink p-5 text-white", metadata_section)
+        self.assertIn("text-rose-300", metadata_section)
+        self.assertNotIn("bg-slate-50", metadata_section)
+
     def test_native_language_story_stays_on_native_interface_without_translation(self):
         row = {
             "slug": "native-language-fallback",
@@ -321,11 +334,13 @@ class SiteExperienceTests(unittest.TestCase):
         self.assertEqual(story["summary"], "ملخص عربي قصير عن الخبر.")
         self.assertTrue(world_pulse._row_allowed_on_language_site(row, "ar"))
         self.assertTrue(world_pulse._row_allowed_on_language_site(row, "en"))
+        self.assertTrue(world_pulse._story_allowed_in_display_language(row, "ar"))
+        self.assertFalse(world_pulse._story_allowed_in_display_language(row, "en"))
         english_view = world_pulse._normalise_story(dict(row), "en")
         self.assertEqual(english_view["display_language"], "ar")
         self.assertTrue(english_view["translation_fallback"])
 
-    def test_old_cross_language_bookmark_uses_native_language_fallback_if_translation_is_missing(self):
+    def test_old_cross_language_bookmark_redirects_to_its_original_publisher(self):
         source_url = "https://www.theverge.com/2026/10/16/example-story"
         stored = {
             "slug": "old-international-story",
@@ -347,10 +362,8 @@ class SiteExperienceTests(unittest.TestCase):
                 with patch.object(world_pulse, "_db_fetch_article_by_slug", return_value=stored):
                     response = world_pulse.app.test_client().get("/article/old-international-story?lang=ar")
 
-        self.assertEqual(response.status_code, 200)
-        body = response.get_data(as_text=True)
-        self.assertIn("An English-only technology headline", body)
-        self.assertIn("المحتوى معروض بلغة المصدر", body)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers.get("Location"), source_url)
 
     def test_headline_only_article_stays_native_language_and_is_not_translated(self):
         row = {
@@ -380,6 +393,8 @@ class SiteExperienceTests(unittest.TestCase):
         self.assertTrue(story["headline_only"])
         self.assertTrue(world_pulse._row_allowed_on_language_site(row, "ar"))
         self.assertTrue(world_pulse._row_allowed_on_language_site(row, "en"))
+        self.assertTrue(world_pulse._story_allowed_in_display_language(row, "ar"))
+        self.assertFalse(world_pulse._story_allowed_in_display_language(row, "en"))
         english_view = world_pulse._normalise_story(dict(row), "en")
         self.assertEqual(english_view["display_language"], "ar")
         self.assertTrue(english_view["headline_only"])
@@ -851,7 +866,7 @@ class SiteExperienceTests(unittest.TestCase):
         ):
             self.assertEqual(world_pulse._display_category(row, "ar"), "gaming")
 
-    def test_incomplete_cross_language_story_uses_native_language_fallback(self):
+    def test_incomplete_cross_language_story_is_hidden_from_other_language_feed(self):
         row = {
             "slug": "incomplete-legacy-translation",
             "source_url": "https://www.theverge.com/news/legacy-story",
@@ -874,12 +889,9 @@ class SiteExperienceTests(unittest.TestCase):
             with patch.object(world_pulse, "_display_category", return_value="technology"):
                 stories = world_pulse._build_display_stories("ar")
 
-        self.assertEqual(len(stories), 1)
-        self.assertEqual(stories[0]["slug"], "incomplete-legacy-translation")
-        self.assertEqual(stories[0]["display_language"], "en")
-        self.assertTrue(stories[0]["translation_fallback"])
-        self.assertEqual(stories[0]["title"], row["title_en"])
-        self.assertTrue(stories[0]["content"])
+        self.assertEqual(stories, [])
+        # This is a display filter only; the saved archive row remains available.
+        self.assertEqual(row["slug"], "incomplete-legacy-translation")
 
     def test_display_builder_hides_legacy_section_titles_without_deleting_archive_rows(self):
         rows = [
@@ -2678,10 +2690,12 @@ class AdSenseConsentReadinessTests(unittest.TestCase):
             template = handle.read()
         self.assertIn('name="google-adsense-account" content="{{ adsense_account_id }}"', template)
         self.assertIn("{% if adsense_account_id %}", template)
+        self.assertIn("{% if adsense_enabled %}", template)
         self.assertIn(
             "pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client={{ adsense_account_id }}",
             template,
         )
+        self.assertNotIn("adsbygoogle.js?client={{ adsense_account_id }}", template.split("{% if adsense_enabled %}", 1)[0])
 
 
 
