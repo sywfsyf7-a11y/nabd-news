@@ -99,11 +99,11 @@ def add_security_headers(response):
 SITE_NAME_AR = "نبض نيوز"
 SITE_NAME_EN = "Nabd News"
 TIMEZONE = ZoneInfo(os.getenv("SITE_TIMEZONE", "Asia/Amman"))
-# Publish from the durable queue one story every five minutes. Run the more expensive
-# publisher discovery scan every thirty minutes and add a small bounded number of candidates.
+# Publish at most one queued story every five minutes. Discover up to three new
+# candidates every fifteen minutes, matching the steady publishing capacity without queue spikes.
 NEWS_REFRESH_MINUTES = 5
 NEWS_RETRY_MINUTES = 5
-NEWS_DISCOVERY_REFRESH_MINUTES = max(15, min(120, int(os.getenv("NEWS_DISCOVERY_REFRESH_MINUTES", "30"))))
+NEWS_DISCOVERY_REFRESH_MINUTES = max(15, min(120, int(os.getenv("NEWS_DISCOVERY_REFRESH_MINUTES", "15"))))
 MAX_PENDING_NEWS_CANDIDATES = max(24, min(160, int(os.getenv("MAX_PENDING_NEWS_CANDIDATES", "60"))))
 MAX_QUEUE_ADDITIONS_PER_DISCOVERY = 3
 NEWS_AUTO_FETCH = os.getenv("NEWS_AUTO_FETCH", "true").lower() not in {"0", "false", "no"}
@@ -130,20 +130,33 @@ GEMINI_INVALID_RESPONSE_COOLDOWN_MINUTES = max(1, min(60, int(os.getenv("GEMINI_
 GEMINI_IMAGE_TIMEOUT_SECONDS = max(15, min(120, int(os.getenv("GEMINI_IMAGE_TIMEOUT_SECONDS", "75"))))
 GEMINI_AUTH_ERROR_COOLDOWN_MINUTES = max(15, min(240, int(os.getenv("GEMINI_AUTH_ERROR_COOLDOWN_MINUTES", "60"))))
 GEMINI_TIMEOUT_SECONDS = max(8, min(45, int(os.getenv("GEMINI_TIMEOUT_SECONDS", "20"))))
-# One initial request and at most one fallback request for the single story being processed.
-MAX_GEMINI_API_CALLS_PER_REFRESH = 2
+# Six bounded credential attempts are available for a refresh. A successful key stops
+# the chain immediately, so ordinary successful requests still consume one call only.
+MAX_GEMINI_API_CALLS_PER_REFRESH = max(1, min(6, int(os.getenv("MAX_GEMINI_API_CALLS_PER_REFRESH", "6"))))
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "syfsywf86@gmail.com").strip() or "syfsywf86@gmail.com"
-GEMINI_API_KEYS = tuple(dict.fromkeys(
-    value.strip()
-    for value in (
-        os.getenv("GEMINI_API_KEY", ""),
-        os.getenv("GEMINI_API_KEY_1", ""),
-        os.getenv("GEMINI_API_KEY_2", ""),
-        os.getenv("GEMINI_API_KEY_BACKUP", ""),
-        os.getenv("GOOGLE_API_KEY", ""),
+def _configured_gemini_api_keys(environ: Any | None = None) -> tuple[str, ...]:
+    """Read the primary key, six numbered fallbacks and the legacy backup aliases."""
+    source = os.environ if environ is None else environ
+    names = (
+        "GEMINI_API_KEY",
+        "GEMINI_API_KEY_1",
+        "GEMINI_API_KEY_2",
+        "GEMINI_API_KEY_3",
+        "GEMINI_API_KEY_4",
+        "GEMINI_API_KEY_5",
+        "GEMINI_API_KEY_6",
+        "GEMINI_API_KEY_BACKUP",
+        "GOOGLE_API_KEY",
     )
-    if value and value.strip()
-))
+    configured: list[str] = []
+    for name in names:
+        value = str(source.get(name) or "").strip()
+        if value and value not in configured:
+            configured.append(value)
+    return tuple(configured)
+
+
+GEMINI_API_KEYS = _configured_gemini_api_keys()
 GEMINI_API_KEY = GEMINI_API_KEYS[0] if GEMINI_API_KEYS else ""
 GEMINI_IMAGE_API_KEYS = tuple(dict.fromkeys(
     value.strip()
@@ -7026,7 +7039,7 @@ def _refresh_news_job() -> None:
         queue_items: list[dict[str, Any]] = list(queue_state.get("items") or [])
         discovery_due = _news_queue_discovery_due(queue_state)
         if discovery_due:
-            # Discovery runs every thirty minutes, independently of the five-minute publishing
+            # Discovery runs every fifteen minutes, independently of the five-minute publishing
             # tick. The queue lives in Supabase, so ordinary page visits never fan out to RSS feeds.
             rss_candidates = _collect_rss_articles()
             repaired_excerpts = _repair_existing_articles_from_rss(

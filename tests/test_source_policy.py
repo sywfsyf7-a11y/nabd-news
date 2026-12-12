@@ -1415,12 +1415,12 @@ class ExpandedSourceAndImageCatalogueTests(unittest.TestCase):
     def test_editorial_pipeline_processes_one_story_per_five_minute_tick(self):
         self.assertEqual(world_pulse.NEWS_REFRESH_MINUTES, 5)
         self.assertEqual(world_pulse.NEWS_RETRY_MINUTES, 5)
-        self.assertEqual(world_pulse.NEWS_DISCOVERY_REFRESH_MINUTES, 30)
+        self.assertEqual(world_pulse.NEWS_DISCOVERY_REFRESH_MINUTES, 15)
         self.assertEqual(world_pulse.MAX_QUEUE_ADDITIONS_PER_DISCOVERY, 3)
         # One article is processed per tick; the second permitted model call is a
         # fallback attempt for that same story, not a second editorial article.
         self.assertEqual(world_pulse.MAX_ARTICLES_PER_REFRESH, 1)
-        self.assertLessEqual(world_pulse.MAX_GEMINI_API_CALLS_PER_REFRESH, 2)
+        self.assertEqual(world_pulse.MAX_GEMINI_API_CALLS_PER_REFRESH, 6)
         self.assertEqual(world_pulse.MAX_IMAGE_LOOKUPS_PER_REFRESH, 2)
 
     def test_cleveland_museum_adapter_uses_only_cc0_images_and_culture_category(self):
