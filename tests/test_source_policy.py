@@ -40,30 +40,11 @@ class SourcePolicyTests(unittest.TestCase):
             "content_ar": "تفاصيل موثقة للخبر باللغة العربية تتضمن سياقاً إضافياً من المقتطف المتاح دون إضافة معلومات غير مؤكدة.",
             "content_en": "",
         }
-        # Both interfaces show both native source languages in the same category feed.
+        # Source-level eligibility is separate from public feed language separation.
         self.assertTrue(world_pulse._row_allowed_on_language_site(arabic_story, "ar"))
         self.assertTrue(world_pulse._row_allowed_on_language_site(arabic_story, "en"))
         self.assertTrue(world_pulse._story_allowed_in_display_language(arabic_story, "ar"))
-        self.assertTrue(world_pulse._story_allowed_in_display_language(arabic_story, "en"))
-        arabic_fallback = world_pulse._normalise_story(dict(arabic_story), "en")
-        self.assertEqual(arabic_fallback["display_language"], "ar")
-        self.assertTrue(arabic_fallback["translation_fallback"])
-
-        arabic_story_translated = dict(
-            arabic_story,
-            title_en="New technology update",
-            summary_en="The company reported a specific update to its technology product.",
-            content_en=(
-                "The source says the company reported a concrete technology update. "
-                "The available report gives the basic development and its stated context, "
-                "without adding unverified dates, figures, claims, or other unsupported background."
-            ),
-        )
-        self.assertTrue(world_pulse._row_allowed_on_language_site(arabic_story_translated, "en"))
-        self.assertTrue(world_pulse._story_allowed_in_display_language(arabic_story_translated, "en"))
-        translated = world_pulse._normalise_story(arabic_story_translated, "en")
-        self.assertEqual(translated["display_language"], "en")
-        self.assertFalse(translated["translation_fallback"])
+        self.assertFalse(world_pulse._story_allowed_in_display_language(arabic_story, "en"))
 
         english_story = {
             "category": "technology",
@@ -84,42 +65,33 @@ class SourcePolicyTests(unittest.TestCase):
         self.assertTrue(world_pulse._row_allowed_on_language_site(english_story, "en"))
         self.assertTrue(world_pulse._row_allowed_on_language_site(english_story, "ar"))
         self.assertTrue(world_pulse._story_allowed_in_display_language(english_story, "en"))
-        self.assertTrue(world_pulse._story_allowed_in_display_language(english_story, "ar"))
-        english_fallback = world_pulse._normalise_story(dict(english_story), "ar")
-        self.assertEqual(english_fallback["display_language"], "en")
-        self.assertTrue(english_fallback["translation_fallback"])
+        self.assertFalse(world_pulse._story_allowed_in_display_language(english_story, "ar"))
 
-        english_story_translated = dict(
-            english_story,
-            title_ar="تحديث تقني جديد",
-            summary_ar="أعلنت الشركة عن تحديث محدد لمنتجها التقني.",
-            content_ar=(
-                "يفيد المصدر بأن الشركة أعلنت عن تحديث تقني ملموس. وتوضح المادة المتاحة "
-                "التطور الأساسي والسياق المذكور، من دون إضافة تواريخ أو أرقام أو ادعاءات غير مؤكدة. "
-                "كما يقتصر هذا العرض على ما ورد في المادة ولا يضيف خلفيات أو تفاصيل غير مسندة للمصدر."
+        # A complete translation still does not change the feed's source-language rule.
+        translated_arabic = dict(
+            arabic_story,
+            title_en="New technology update",
+            summary_en="The company reported a specific update to its technology product.",
+            content_en=(
+                "The source says the company reported a concrete technology update. "
+                "The available report gives the basic development and its stated context, "
+                "without adding unverified dates, figures, claims, or unsupported background."
             ),
         )
-        self.assertTrue(world_pulse._row_allowed_on_language_site(english_story_translated, "ar"))
-        self.assertTrue(world_pulse._story_allowed_in_display_language(english_story_translated, "ar"))
-        arabic_translation = world_pulse._normalise_story(english_story_translated, "ar")
-        self.assertEqual(arabic_translation["display_language"], "ar")
-        self.assertFalse(arabic_translation["translation_fallback"])
+        self.assertFalse(world_pulse._story_allowed_in_display_language(translated_arabic, "en"))
 
-        # Headline-only publishers remain native-language headline/link entries even if a
-        # legacy row contains translation fields. They are not expanded from protected text.
+        # Headline-only publishers remain native-language headline/link entries.
         headline_only = dict(
-            english_story_translated,
+            english_story,
             category="world",
             source_domain="bbc.com",
             title_en="International report",
+            title_ar="تقرير دولي",
+            summary_ar="لا يتوفر نص مرخّص لإعادة النشر.",
+            content_ar="",
         )
-        self.assertTrue(world_pulse._row_allowed_on_language_site(headline_only, "ar"))
-        self.assertTrue(world_pulse._story_allowed_in_display_language(headline_only, "ar"))
         self.assertTrue(world_pulse._story_allowed_in_display_language(headline_only, "en"))
-        headline_display = world_pulse._normalise_story(headline_only, "ar")
-        self.assertEqual(headline_display["display_language"], "en")
-        self.assertTrue(headline_display["headline_only"])
-        self.assertEqual(headline_display["content"], "")
+        self.assertFalse(world_pulse._story_allowed_in_display_language(headline_only, "ar"))
 
         unapproved = dict(arabic_story, source_domain="unknown.example")
         self.assertFalse(world_pulse._row_allowed_on_language_site(unapproved, "ar"))
