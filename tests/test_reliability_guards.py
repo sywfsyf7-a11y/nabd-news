@@ -223,7 +223,7 @@ class AdSenseVerificationTests(unittest.TestCase):
         self.assertIn('name="google-adsense-account"', template)
         self.assertIn("{% if adsense_account_id %}", template)
         self.assertIn("{% if adsense_enabled %}\n  <script async", template)
-        self.assertIn("adsbygoogle.js?client={{ adsense_publisher_id }}", template)
+        self.assertIn("adsbygoogle.js?client={{ adsense_account_id }}", template)
         self.assertFalse(values["adsense_enabled"])
 
 
@@ -234,7 +234,7 @@ class AdSenseVerificationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.get_data(as_text=True),
-            "google.com, pub-8286658574742244, DIRECT, f08c47fec0942fa0\\n",
+            "google.com, pub-8286658574742244, DIRECT, f08c47fec0942fa0\n",
         )
         self.assertTrue(response.mimetype.startswith("text/plain"))
 
