@@ -810,10 +810,16 @@ def _read_shared_display_cache(lang: str) -> tuple[list[dict[str, Any]], float, 
         if age > _DISPLAY_SHARED_CACHE_MAX_STALE_SECONDS:
             return None
         stories = []
+        language_filter_applied = False
         for item in entry["stories"]:
             if not isinstance(item, dict):
                 continue
             row = dict(item)
+            # Shared display snapshots can survive longer than a worker process.
+            # Revalidate their language before returning them after a code upgrade.
+            if not _story_allowed_in_display_language(row, lang):
+                language_filter_applied = True
+                continue
             for key in ("published_at", "fetched_at", "image_checked_at"):
                 value = row.get(key)
                 if isinstance(value, str):
@@ -822,7 +828,7 @@ def _read_shared_display_cache(lang: str) -> tuple[list[dict[str, Any]], float, 
                     except ValueError:
                         row[key] = None
             stories.append(row)
-        return stories, age, bool(entry.get("stale"))
+        return stories, age, bool(entry.get("stale")) or language_filter_applied
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
         return None
 
@@ -7690,9 +7696,8 @@ def _build_display_stories(lang: str) -> list[dict[str, Any]]:
             or _looks_like_feed_section_title(source_title, original.get("source_name", ""))
         ):
             continue
-        # Both source languages belong in the combined feed. _normalise_story chooses a
-        # complete, script-valid translation or falls back to the verified native-language
-        # text with a visible language notice.
+        # Each language feed contains only stories reported in that source language.
+        # Foreign-language translations remain archived but are not mixed into this feed.
         row = original
         corrected_category = _display_category(original, lang)
         if corrected_category != original.get("category"):
