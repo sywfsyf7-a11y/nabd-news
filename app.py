@@ -6374,6 +6374,9 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                     "Gemini request circuit breaker enabled for %d minutes after %s; shared cooldown saved for all workers; source-language news and image search will continue",
                     cooldown_minutes, reason,
                 )
+                # A rate limit or upstream outage should stop this refresh after the
+                # bounded model failover chain, not consume calls on later story batches.
+                break
             elif authentication_error:
                 _persist_shared_gemini_cooldown(
                     "authentication_error",
@@ -7695,7 +7698,7 @@ def _build_display_stories(lang: str) -> list[dict[str, Any]]:
         if corrected_category != original.get("category"):
             row = dict(original)
             row["category"] = corrected_category
-        if row.get("category") not in CATEGORY_NAMES or not _row_allowed_on_language_site(row, lang):
+        if row.get("category") not in CATEGORY_NAMES or not _story_allowed_in_display_language(row, lang):
             continue
         # Keep weak records in the durable archive, but do not send readers to a page
         # that contains only a generic "not enough information" fallback.
