@@ -49,7 +49,7 @@ services:
       - key: MAX_PENDING_NEWS_CANDIDATES
         value: "60"
       - key: MAX_QUEUE_ADDITIONS_PER_DISCOVERY
-        value: "4"
+        value: "3"
       - key: MAX_RSS_CANDIDATES
         value: "64"
       - key: RSS_CANDIDATES_PER_CATEGORY
