@@ -197,7 +197,7 @@ class SiteExperienceTests(unittest.TestCase):
                 "en": {"bloomberg.com", "ft.com", "wsj.com", "cnbc.com", "marketwatch.com"},
             },
             "technology": {
-                "ar": {"aitnews.com", "tech-wd.com", "arabhardware.net"},
+                "ar": {"aitnews.com", "tech-wd.com", "arabhardware.net", "aawsat.com"},
                 "en": {"theverge.com", "techcrunch.com", "wired.com", "arstechnica.com"},
             },
             "gaming": {
