@@ -62,7 +62,7 @@ class StructuredEditorialResponseTests(unittest.TestCase):
             "summary_ar": "هذا ملخص عربي مستقل يتضمن تفاصيل تدعمها المادة الأصلية.",
             "summary_en": "This is a distinct English summary grounded in the original source material.",
             "content_ar": VALID_AR_BODY,
-            "content_en": VALID_EN_BODY",
+            "content_en": VALID_EN_BODY,
         }
         fake_client = MagicMock()
         fake_client.models.generate_content.side_effect = [
@@ -122,7 +122,7 @@ class StructuredEditorialResponseTests(unittest.TestCase):
             "summary_ar": "هذا ملخص عربي مستقل يتضمن تفاصيل تدعمها المادة الأصلية.",
             "summary_en": "This is a distinct English summary grounded in the original source material.",
             "content_ar": VALID_AR_BODY,
-            "content_en": VALID_EN_BODY",
+            "content_en": VALID_EN_BODY,
         }
 
         class AuthenticationError(Exception):
