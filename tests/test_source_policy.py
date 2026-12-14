@@ -835,7 +835,7 @@ class SourcePolicyTests(unittest.TestCase):
         self.assertTrue(world_pulse._is_gemini_transient_server_error(RuntimeError("504 Gateway Timeout")))
         self.assertFalse(world_pulse._is_gemini_transient_server_error(RuntimeError("invalid JSON")))
 
-    def test_database_source_language_brief_remains_displayable_without_bilingual_body(self):
+    def test_database_source_language_brief_stays_archived_without_a_substantive_body(self):
         from unittest.mock import patch
 
         article = {
@@ -856,10 +856,9 @@ class SourcePolicyTests(unittest.TestCase):
         }
         with patch.object(world_pulse, "_all_live_articles", return_value=[article]):
             stories = world_pulse._get_display_stories("en")
-        self.assertEqual(len(stories), 1)
-        self.assertEqual(stories[0]["title"], "A verified source headline")
-        self.assertEqual(stories[0]["summary"], article["summary_en"])
-        self.assertEqual(stories[0]["content"], "")
+        self.assertEqual(stories, [])
+        self.assertEqual(article["title_en"], "A verified source headline")
+        self.assertEqual(article["summary_en"], "A short source-language excerpt about the reported development.")
 
     def test_image_storage_diagnostic_saves_and_reads_without_gemini(self):
         from unittest.mock import patch
@@ -1602,18 +1601,10 @@ class NewImageProviderPersistenceTests(unittest.TestCase):
             "source_name": "The Verge",
             "title_en": "New technology policy announced",
             "summary_en": "The company announced a policy update for its technology product.",
-            "content_en": (
-                "The publisher reports a policy update for its technology product. "
-                "The available report describes the announced change and its stated context, "
-                "without adding unsupported names, dates, figures, causes, or background details."
-            ),
+            "content_en": "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open.",
             "title_ar": "الإعلان عن سياسة تقنية جديدة",
             "summary_ar": "أعلنت الشركة تحديثاً للسياسة المتعلقة بمنتجها التقني.",
-            "content_ar": (
-                "أفادت المادة المتاحة بأن الشركة أعلنت تحديثاً للسياسة المتعلقة بمنتجها التقني. "
-                "وتوضح المعلومات المنشورة طبيعة التغيير والسياق الذي ذكره المصدر، دون إضافة "
-                "أسماء أو تواريخ أو أرقام أو أسباب لم ترد في المادة الأصلية."
-            ),
+            "content_ar": "توضح المادة المنشورة أن التطور المعلن يرتبط بخطوة محددة يعمل عليها الفريق المعني، وتشرح المعلومات المتاحة الهدف المباشر من هذه الخطوة وما الذي سيجري في المرحلة التالية. ويعرض التقرير الوقائع التي ذكرها الناشر، ويفصل بين ما تم تأكيده وما لا يزال قيد الدراسة، من دون إضافة تواريخ أو أرقام أو تصريحات لم يوردها المصدر. كما يبيّن السياق الذي قدمته الجهة المعنية، والجهات المذكورة في الخبر، وطبيعة الإجراءات التي جرى الإعلان عنها. وتشير المادة إلى أن تفاصيل إضافية قد تصدر بعد استكمال المراجعة المحددة، لكنها لا تقدم موعداً نهائياً أو نتيجة لم تعلن بعد. لذلك يقتصر هذا العرض على المعلومات الواردة في النص الأصلي، ويوضح حدود ما تسمح به البيانات المتاحة للقارئ، ويشرح النقاط المؤكدة بصورة مرتبة ومباشرة دون أن ينسب إلى المصدر معلومات لم يذكرها.",
         }
         self.assertTrue(world_pulse._row_allowed_on_language_site(row, "ar"))
         translated = world_pulse._normalise_story(row, "ar")
