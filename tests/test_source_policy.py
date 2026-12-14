@@ -1597,8 +1597,8 @@ class NewImageProviderPersistenceTests(unittest.TestCase):
         row = {
             "category": "technology",
             "original_language": "en",
-            "source_domain": "example.com",
-            "source_name": "Example News",
+            "source_domain": "theverge.com",
+            "source_name": "The Verge",
             "title_en": "New technology policy announced",
             "summary_en": "The company announced a policy update for its technology product.",
             "content_en": "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open.",
