@@ -43,7 +43,7 @@ class SiteExperienceTests(unittest.TestCase):
         self.assertIn("لا ندّعي أن كل مادة خضعت لمراجعة بشرية مستقلة", arabic_text)
         self.assertIn("Editorial Standards", english_text)
         self.assertIn("we do not claim that every item receives independent human review", english_text)
-        self.assertIn("Headline or short feed excerpt alone is not enough", english_text)
+        self.assertIn("headline or short feed excerpt alone is not enough", english_text)
 
     def test_in_process_article_working_set_is_bounded_and_keeps_recent_stories(self):
         base = datetime(2026, 10, 1, tzinfo=timezone.utc)
