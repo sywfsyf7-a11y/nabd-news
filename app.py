@@ -8267,9 +8267,33 @@ def article(slug: str):
                 and _domain_matches(source_host, "news.google.com")
                 and _source_domain_for_category(source_category, source_language, source_domain)
             )
+            source_title = str(
+                stored.get(f"title_{source_language}") or stored.get("title") or ""
+            )
+            generic_page_title = _looks_like_feed_section_title(
+                source_title, stored.get("source_name", "")
+            )
+            source_path_parts = [
+                part for part in (parsed_source.path.strip("/").split("/") if parsed_source else [])
+                if part
+            ]
+            generic_path_names = {
+                "news", "latest", "world", "politics", "business", "economy",
+                "technology", "tech", "gaming", "sports", "science", "culture",
+                "video", "videos", "section", "category",
+            }
+            specific_source_path = bool(
+                source_path_parts
+                and not (
+                    len(source_path_parts) == 1
+                    and source_path_parts[0].casefold() in generic_path_names
+                )
+            )
             approved_destination = bool(
                 parsed_source
                 and parsed_source.scheme.casefold() == "https"
+                and not generic_page_title
+                and specific_source_path
                 and (direct_recorded_publisher or verified_google_wrapper)
             )
             if approved_destination:
