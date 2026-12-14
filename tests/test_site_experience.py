@@ -336,8 +336,8 @@ class SiteExperienceTests(unittest.TestCase):
         self.assertEqual(story["title"], "عنوان الخبر من سعودي جيمر")
         self.assertEqual(story["display_language"], "ar")
         self.assertIn("يعرض المصدر إعلاناً محدداً", story["summary"])
-        self.assertFalse(world_pulse._has_useful_article_details(row))
-        self.assertTrue(story["source_only"])
+        self.assertTrue(world_pulse._has_useful_article_details(row))
+        self.assertFalse(story["source_only"])
         self.assertTrue(world_pulse._row_allowed_on_language_site(row, "ar"))
         self.assertTrue(world_pulse._row_allowed_on_language_site(row, "en"))
         self.assertTrue(world_pulse._story_allowed_in_display_language(row, "ar"))
@@ -933,8 +933,8 @@ class SiteExperienceTests(unittest.TestCase):
                 "category": "gaming",
                 "original_language": "en",
                 "title_en": "Nintendo announces a new console and release window",
-                "summary_en": "Nintendo shared a concrete update about the planned console release window.",
-                "content_en": "Nintendo shared a concrete update about the planned console release window and the timing described in its news item.",
+                "summary_en": "Nintendo shared a concrete update about the planned console release window and explained the timing in the publisher's report.",
+                "content_en": "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open.",
                 "is_demo": False,
             },
             {
@@ -1417,7 +1417,16 @@ class SiteExperienceTests(unittest.TestCase):
         story = {
             "slug": "shared-display-story",
             "title": "Cached normalized headline",
-            "summary": "Cached summary",
+            "summary": "A separate summary describing the publisher's reported technology update and its context.",
+            "content": "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open.",
+            "title_en": "A verified technology report",
+            "summary_en": "The publisher describes a reported technology update and explains the context it supplied.",
+            "content_en": "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open.",
+            "original_language": "en",
+            "display_language": "en",
+            "source_url": "https://theverge.com/technology/shared-display-story",
+            "source_domain": "theverge.com",
+            "source_name": "The Verge",
             "published_at": datetime(2026, 10, 18, tzinfo=timezone.utc),
             "fetched_at": datetime(2026, 10, 18, tzinfo=timezone.utc),
         }
@@ -1428,7 +1437,20 @@ class SiteExperienceTests(unittest.TestCase):
         builder.assert_not_called()
 
     def test_expired_shared_display_snapshot_is_served_while_refresh_is_scheduled(self):
-        story = {"slug": "stale-display-story", "title": "Still usable"}
+        story = {
+            "slug": "stale-display-story",
+            "title": "Still usable",
+            "summary": "The publisher describes a reported development and explains its confirmed context.",
+            "content": "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open.",
+            "title_en": "Still usable",
+            "summary_en": "The publisher describes a reported development and explains its confirmed context.",
+            "content_en": "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open.",
+            "original_language": "en",
+            "display_language": "en",
+            "source_url": "https://theverge.com/world/stale-display-story",
+            "source_domain": "theverge.com",
+            "source_name": "The Verge",
+        }
         world_pulse._write_shared_display_cache("en", [story])
         world_pulse._mark_shared_display_cache_stale()
         with patch.object(world_pulse, "_refresh_display_stories_cache_async") as refresh:
@@ -2577,8 +2599,8 @@ class CataloguedImageMemoryCacheTests(unittest.TestCase):
                             with patch.object(world_pulse, "render_template", return_value="article recovered"):
                                 response = world_pulse.app.test_client().get(f"/article/{slug}?lang=en")
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_data(as_text=True), "article recovered")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers.get("Location"), source_url)
 
 
 class AdminImageWorkflowTests(unittest.TestCase):
@@ -2780,10 +2802,8 @@ class AdSenseConsentReadinessTests(unittest.TestCase):
                             f"/article/{requested_slug}?lang=en"
                         )
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_data(as_text=True), "article rendered")
-        self.assertEqual(render.call_args.kwargs["article"]["source_url"], source_url)
-        self.assertEqual(render.call_args.kwargs["related_stories"], [])
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers.get("Location"), source_url)
 
     def test_database_permalink_lookup_recovers_url_hash_alias_from_full_persistent_archive(self):
         import hashlib
