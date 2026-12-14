@@ -213,7 +213,7 @@ class SiteExperienceTests(unittest.TestCase):
                 "en": {"nasa.gov", "jpl.nasa.gov", "space.com", "livescience.com", "scientificamerican.com", "nature.com"},
             },
             "culture": {
-                "ar": {"alaraby.co.uk", "alarab.co.uk"},
+                "ar": {"alaraby.co.uk", "alarab.co.uk", "aawsat.com"},
                 "en": {"lithub.com", "artsy.net", "theguardian.com", "newyorker.com"},
             },
             "world": {
