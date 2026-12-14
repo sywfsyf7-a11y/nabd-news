@@ -8217,6 +8217,10 @@ def article(slug: str):
             if shared_stale or shared_age >= _DISPLAY_STORIES_CACHE_TTL_SECONDS:
                 _refresh_display_stories_cache_async(lang, cache_generation)
 
+    weak_cached = next(
+        (story for story in pool or [] if _article_slug_matches_story(story, slug)),
+        None,
+    )
     selected = next(
         (
             story for story in pool or []
@@ -8230,6 +8234,10 @@ def article(slug: str):
     )
     if selected is None:
         stored = _db_fetch_article_by_slug(slug)
+        if stored is None and weak_cached is not None:
+            # Preserve a clicked legacy permalink long enough to redirect a thin story
+            # to the saved publisher instead of turning it into an avoidable 404.
+            stored = weak_cached
         if stored is None:
             # The hot archive snapshot can be older/narrower than a visitor's saved homepage
             # link. Keep this fallback alias-aware so cold workers resolve the same URL.
@@ -8248,19 +8256,21 @@ def article(slug: str):
             except ValueError:
                 parsed_source = None
                 source_host = ""
-            allowed_publisher = bool(
+            direct_recorded_publisher = bool(
                 source_language in {"ar", "en"}
                 and source_domain
+                and _domain_matches(source_host, source_domain)
+            )
+            verified_google_wrapper = bool(
+                source_language in {"ar", "en"}
+                and source_domain
+                and _domain_matches(source_host, "news.google.com")
                 and _source_domain_for_category(source_category, source_language, source_domain)
             )
             approved_destination = bool(
                 parsed_source
                 and parsed_source.scheme.casefold() == "https"
-                and allowed_publisher
-                and (
-                    _domain_matches(source_host, source_domain)
-                    or _domain_matches(source_host, "news.google.com")
-                )
+                and (direct_recorded_publisher or verified_google_wrapper)
             )
             if approved_destination:
                 return redirect(source_url, code=302)
