@@ -133,6 +133,9 @@ GEMINI_TIMEOUT_SECONDS = max(8, min(45, int(os.getenv("GEMINI_TIMEOUT_SECONDS", 
 # Six bounded credential attempts are available for a refresh. A successful key stops
 # the chain immediately, so ordinary successful requests still consume one call only.
 MAX_GEMINI_API_CALLS_PER_REFRESH = max(1, min(6, int(os.getenv("MAX_GEMINI_API_CALLS_PER_REFRESH", "6"))))
+# Internal publishing-quality thresholds; these are editorial safeguards, not Google's word-count rules.
+MIN_EDITORIAL_BODY_CHARS = max(500, min(1400, int(os.getenv("MIN_EDITORIAL_BODY_CHARS", "600"))))
+MIN_EDITORIAL_BODY_WORDS = max(70, min(180, int(os.getenv("MIN_EDITORIAL_BODY_WORDS", "90"))))
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "syfsywf86@gmail.com").strip() or "syfsywf86@gmail.com"
 def _configured_gemini_api_keys(environ: Any | None = None) -> tuple[str, ...]:
     """Read the primary key, six numbered fallbacks and the legacy backup aliases."""
@@ -847,6 +850,16 @@ def _read_shared_display_cache(lang: str) -> tuple[list[dict[str, Any]], float, 
             if invalid_language:
                 language_filter_applied = True
                 continue
+            if source_lang in {"ar", "en"}:
+                if not _has_useful_article_details(row):
+                    language_filter_applied = True
+                    continue
+            elif (
+                row.get("source_only")
+                or not _editorial_body_is_substantive(row.get("content", ""), lang)
+            ):
+                language_filter_applied = True
+                continue
             for key in ("published_at", "fetched_at", "image_checked_at"):
                 value = row.get(key)
                 if isinstance(value, str):
@@ -1334,7 +1347,11 @@ def _content_quality_audit_issues(
         if not _is_headline_only_domain(source_domain):
             if len(native_body) < 180:
                 issues.append("native_body_under_180_characters")
-            elif native_summary and _editorial_text_key(native_body) == _editorial_text_key(native_summary):
+            if not _editorial_body_is_substantive(
+                _normalise_summary_body(native_summary, native_body), source_language
+            ):
+                issues.append("native_body_below_publishable_editorial_threshold")
+            if native_summary and _editorial_text_key(native_body) == _editorial_text_key(native_summary):
                 issues.append("summary_repeats_full_body")
         other_language = "ar" if source_language == "en" else "en"
         other_title = str(row.get(f"title_{other_language}") or "").strip()
@@ -1343,7 +1360,9 @@ def _content_quality_audit_issues(
         if not (
             other_title
             and other_summary
-            and len(other_body) >= 180
+            and _editorial_body_is_substantive(
+                _normalise_summary_body(other_summary, other_body), other_language
+            )
             and _text_matches_language(other_title, other_language)
             and _text_matches_language(other_summary, other_language)
             and _text_matches_language(other_body, other_language)
@@ -6133,8 +6152,10 @@ def _editorial_batch_response_complete(
         content_en = _clean_text(story.get("content_en", ""), 12000)
         if (
             all(fields.values())
-            and len(content_ar) >= 40
-            and len(content_en) >= 40
+            and _editorial_body_is_substantive(_normalise_summary_body(fields["summary_ar"], content_ar), "ar")
+            and _editorial_body_is_substantive(_normalise_summary_body(fields["summary_en"], content_en), "en")
+            and len(_editorial_text_key(fields["summary_ar"]).split()) >= 8
+            and len(_editorial_text_key(fields["summary_en"]).split()) >= 8
             and all(_text_matches_language(fields[f"title_{language}"], language) for language in ("ar", "en"))
             and all(_text_matches_language(fields[f"summary_{language}"], language) for language in ("ar", "en"))
             and _text_matches_language(content_ar, "ar")
@@ -6347,8 +6368,14 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                 required = ("title_ar", "title_en", "summary_ar", "summary_en")
                 if (
                     all(fields.get(key) for key in required)
-                    and len(fields.get("content_ar", "")) >= 40
-                    and len(fields.get("content_en", "")) >= 40
+                    and _editorial_body_is_substantive(
+                        _normalise_summary_body(fields.get("summary_ar", ""), fields.get("content_ar", "")), "ar"
+                    )
+                    and _editorial_body_is_substantive(
+                        _normalise_summary_body(fields.get("summary_en", ""), fields.get("content_en", "")), "en"
+                    )
+                    and len(_editorial_text_key(fields.get("summary_ar", "")).split()) >= 8
+                    and len(_editorial_text_key(fields.get("summary_en", "")).split()) >= 8
                     and all(_text_matches_language(fields[f"title_{language}"], language) for language in ("ar", "en"))
                     and all(_text_matches_language(fields[f"summary_{language}"], language) for language in ("ar", "en"))
                     and _text_matches_language(fields["content_ar"], "ar")
@@ -7480,6 +7507,20 @@ def _editorial_text_key(value: Any) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _editorial_body_is_substantive(value: Any, lang: str) -> bool:
+    """Apply the site's minimum native-language detail standard to public article bodies."""
+    if lang not in {"ar", "en"}:
+        return False
+    body = _clean_text(value, 12000)
+    if len(body) < MIN_EDITORIAL_BODY_CHARS or not _text_matches_language(body, lang):
+        return False
+    tokens = _editorial_text_key(body).split()
+    if len(tokens) < MIN_EDITORIAL_BODY_WORDS:
+        return False
+    # Reject repeated filler that reaches the length threshold without adding distinct detail.
+    return len(set(tokens)) >= max(30, MIN_EDITORIAL_BODY_WORDS // 2)
+
+
 def _compact_display_title(value: Any, lang: str) -> str:
     """Keep on-site headlines concise without altering the stored/original source text."""
     title = _clean_text(value, 1400)
@@ -7583,10 +7624,11 @@ def _normalise_story(row: dict[str, Any], lang: str) -> dict[str, Any]:
         not source_headline_only
         and requested_title
         and requested_summary
-        and len(requested_body) >= 180
+        and _editorial_body_is_substantive(
+            _normalise_summary_body(requested_summary, requested_body), lang
+        )
         and _text_matches_language(requested_title, lang)
         and _text_matches_language(requested_summary, lang)
-        and _text_matches_language(requested_body, lang)
     )
     display_lang = (
         native_lang if source_headline_only
@@ -7612,9 +7654,7 @@ def _normalise_story(row: dict[str, Any], lang: str) -> dict[str, Any]:
             else "Publisher headline only; open the original source for the full report."
         )
         story["content"] = ""
-    story["source_only"] = bool(
-        story["headline_only"] or len(str(story.get("content") or "").strip()) < 180
-    )
+    story["source_only"] = not _has_useful_article_details(story)
     # Prefer a local, topic-specific SVG illustration over a generic A/E placeholder
     # when no reusable photo passes its item-level licence and relevance checks.
     fallback_category = str(story.get("category") or "world")
@@ -7648,10 +7688,12 @@ def _normalise_story(row: dict[str, Any], lang: str) -> dict[str, Any]:
     story["ai_enriched"] = bool(
         len(str(story.get("title_ar") or "").strip()) > 0
         and len(str(story.get("title_en") or "").strip()) > 0
-        and len(ai_body_ar) >= 180
-        and len(ai_body_en) >= 180
-        and _text_matches_language(ai_body_ar, "ar")
-        and _text_matches_language(ai_body_en, "en")
+        and _editorial_body_is_substantive(
+            _normalise_summary_body(story.get("summary_ar", ""), ai_body_ar), "ar"
+        )
+        and _editorial_body_is_substantive(
+            _normalise_summary_body(story.get("summary_en", ""), ai_body_en), "en"
+        )
         and not story["headline_only"]
     )
     story["details_from_source_excerpt"] = bool(
@@ -7679,22 +7721,35 @@ def _all_live_articles() -> list[dict[str, Any]]:
     return result
 
 def _has_useful_article_details(row: dict[str, Any]) -> bool:
-    """Only render an on-site full-story page when source-backed details actually exist."""
+    """Allow an internal article page only when native-language reporting has real detail."""
     source_domain = str(row.get("source_domain") or "")
     source_name = str(row.get("source_name") or "")
     source_url = str(row.get("source_url") or "")
-    if _is_headline_only_domain(source_domain) or _publisher_requires_license(source_name, (source_url,)):
-        return True
-    if max(
-        len(_clean_text(row.get("content_ar") or "", 12000)),
-        len(_clean_text(row.get("content_en") or "", 12000)),
-    ) >= 60:
-        return True
-    title = str(row.get("title_ar") or row.get("title_en") or "").strip()
-    summaries = [
-        _clean_text(row.get("summary_ar") or "", 1400),
-        _clean_text(row.get("summary_en") or "", 1400),
-    ]
+    if (
+        _is_headline_only_domain(source_domain)
+        or _publisher_requires_license(source_name, (source_url,))
+    ):
+        return False
+
+    native_lang = str(row.get("original_language") or "").casefold()
+    if native_lang not in {"ar", "en"}:
+        return False
+
+    title = _clean_text(row.get(f"title_{native_lang}") or "", 1400)
+    summary = _clean_text(row.get(f"summary_{native_lang}") or "", 1400)
+    body = _clean_text(row.get(f"content_{native_lang}") or "", 12000)
+    if (
+        not title
+        or len(summary) < 40
+        or not _text_matches_language(title, native_lang)
+        or not _text_matches_language(summary, native_lang)
+        or _summary_repeats_title(title, summary)
+        or len(_editorial_text_key(summary).split()) < 8
+    ):
+        return False
+
+    # Remove any copied summary prefix before measuring distinct detail text.
+    details = _normalise_summary_body(summary, body)
     generic_markers = (
         "لم يتضمن مقتطف الناشر معلومات كافية",
         "لا تتضمن المادة المتاحة معلومات كافية",
@@ -7703,11 +7758,9 @@ def _has_useful_article_details(row: dict[str, Any]) -> bool:
         "the available source material does not support a separate summary",
         "the publisher feed did not provide enough material",
     )
-    for summary in summaries:
-        if len(_editorial_text_key(summary)) >= 25 and not _summary_repeats_title(title, summary):
-            if not any(marker in summary.casefold() for marker in generic_markers):
-                return True
-    return False
+    if any(marker in summary.casefold() or marker in details.casefold() for marker in generic_markers):
+        return False
+    return _editorial_body_is_substantive(details, native_lang)
 
 
 def _build_display_stories(lang: str) -> list[dict[str, Any]]:
@@ -8165,7 +8218,14 @@ def article(slug: str):
                 _refresh_display_stories_cache_async(lang, cache_generation)
 
     selected = next(
-        (story for story in pool or [] if _article_slug_matches_story(story, slug)),
+        (
+            story for story in pool or []
+            if _article_slug_matches_story(story, slug)
+            and (
+                not story.get("original_language")
+                or _has_useful_article_details(story)
+            )
+        ),
         None,
     )
     if selected is None:
@@ -8181,20 +8241,30 @@ def article(slug: str):
             source_url = str(stored.get("source_url") or "").strip()
             source_language = str(stored.get("original_language") or "").casefold()
             source_category = str(stored.get("category") or "world")
+            source_domain = str(stored.get("source_domain") or "").casefold().removeprefix("www.")
             try:
                 parsed_source = urlparse(source_url)
                 source_host = (parsed_source.hostname or "").casefold().removeprefix("www.")
             except ValueError:
                 parsed_source = None
                 source_host = ""
-            trusted_source = bool(
-                parsed_source
-                and parsed_source.scheme.casefold() in {"http", "https"}
-                and source_language in {"ar", "en"}
-                and _source_domain_for_category(source_category, source_language, source_host)
+            allowed_publisher = bool(
+                source_language in {"ar", "en"}
+                and source_domain
+                and _source_domain_for_category(source_category, source_language, source_domain)
             )
-            if trusted_source:
+            approved_destination = bool(
+                parsed_source
+                and parsed_source.scheme.casefold() == "https"
+                and allowed_publisher
+                and (
+                    _domain_matches(source_host, source_domain)
+                    or _domain_matches(source_host, "news.google.com")
+                )
+            )
+            if approved_destination:
                 return redirect(source_url, code=302)
+            abort(404)
         stored_language = str((stored or {}).get("original_language") or "").casefold()
         if (
             stored
@@ -8328,6 +8398,11 @@ def news_status():
         "gemini_model": GEMINI_MODEL,
         "gemini_image_model": GEMINI_IMAGE_MODEL,
         "gemini_image_generation_configured": bool(GEMINI_IMAGE_GENERATION_ENABLED and GEMINI_API_KEY and genai is not None),
+        "editorial_quality_policy": {
+            "minimum_native_body_characters": MIN_EDITORIAL_BODY_CHARS,
+            "minimum_native_body_words": MIN_EDITORIAL_BODY_WORDS,
+            "headline_only_pages_published_internally": False,
+        },
         "image_generation_limits": {
             "per_refresh": MAX_GEMINI_IMAGES_PER_REFRESH,
             "per_24_hours": MAX_GEMINI_IMAGES_PER_24H,
@@ -8422,6 +8497,26 @@ def refresh_news_api():
     return jsonify({"state": "started"}), 202
 
 STATIC_PAGES = {
+    "editorial": {
+        "title_ar": "المعايير التحريرية",
+        "title_en": "Editorial Standards",
+        "sections_ar": [
+            ("طبيعة نبض نيوز", "نبض نيوز منصة لاكتشاف الأخبار وإعداد موجزات تحريرية بالعربية والإنجليزية. نعرض روابط الناشرين الأصليين بوضوح، ولا ندّعي أننا الجهة التي أعدّت التقارير الميدانية المرتبطة."),
+            ("اختيار المصادر واللغة", "نعتمد قائمة مصادر محددة بحسب القسم واللغة الأصلية. نحافظ على لغة المصدر في كل واجهة، ونستبعد المواد التي لا يمكن إسنادها إلى ناشر واضح أو لا تتوافق مع القسم المحدد. تبقى المواد ذات العنوان فقط أو التي لا تسمح حقوقها بإعادة الصياغة روابط خارجية ولا تتحول إلى مقالات داخلية."),
+            ("معيار نشر المقال الداخلي", "لا ننشر صفحة مقال داخلية لمجرد توفر عنوان أو مقتطف قصير. يجب أن يحتوي نص المصدر على معلومات كافية لإعداد ملخص مستقل وتفاصيل إضافية واضحة بلغة المصدر، وألا تكون التفاصيل مجرد إعادة للعنوان أو الملخص. المواد الأقصر تبقى في الأرشيف ولا تُعرض كأنها تقارير مكتملة."),
+            ("المساعدة الآلية والشفافية", "تُستخدم أدوات الذكاء الاصطناعي للمساعدة في صياغة الموجزات والترجمة والتنظيم اعتمادًا على المعلومات الواردة في المصدر. لا نضيف أسماء أو أرقامًا أو تواريخ أو تصريحات غير موجودة في المادة المتاحة. بعض خطوات الجمع والتحرير آلية، ولا ندّعي أن كل مادة خضعت لمراجعة بشرية مستقلة قبل النشر؛ لذلك نوضح المصدر وننصح بالرجوع إليه للتحقق من التفاصيل والتحديثات."),
+            ("الصور وحقوق الاستخدام", "نفضّل الصور التي تجتاز فحص الصلة بالخبر وشروط الترخيص مع إظهار بيانات الإسناد المتاحة. قد نستخدم رسماً توضيحياً محلياً أو مولّداً بالذكاء الاصطناعي عند غياب صورة مناسبة، ويُعرّف بوضوح على أنه توضيحي وليس صورة توثّق الحدث."),
+            ("التصحيح والإبلاغ", "إذا لاحظت خطأً في العنوان أو الملخص أو اللغة أو التصنيف أو إسناد الصورة، أرسل رابط المادة وشرح المشكلة عبر صفحة التواصل. نراجع البلاغ ونصحح أو نخفي المادة عند التحقق من وجود خلل.")
+        ],
+        "sections_en": [
+            ("What Nabd News is", "Nabd News is a news-discovery and bilingual briefing platform. We clearly link to original publishers and do not claim to have produced the underlying on-the-ground reporting."),
+            ("Sources and language", "We use a curated source list by section and native language. Each interface keeps the source language, and items without a verifiable publisher or a suitable section are excluded. Headline-only items and sources whose terms do not permit adaptation remain source links rather than internal full-article pages."),
+            ("Standard for an internal article", "A headline or short feed excerpt alone is not enough for an internal article page. The source material must support a distinct executive summary and meaningful additional detail in its native language. Details must not simply repeat the headline or summary. Shorter items remain in the archive but are not presented as complete articles."),
+            ("Automation and transparency", "AI tools assist with briefing, translation and organization using information supplied by the source. We do not add names, numbers, dates or quotations that are absent from the available material. Some collection and editorial steps are automated; we do not claim that every item receives independent human review before publication. We identify the source and encourage readers to consult it for verification and updates."),
+            ("Images and reuse rights", "We prefer images that pass story-relevance and licence checks and retain available attribution. When no suitable photo is available, we may use a local or AI-generated editorial illustration. It is clearly labelled as illustrative and is not presented as a documentary image of the event."),
+            ("Corrections and reports", "To report an error in a headline, summary, language, category or image attribution, send the page link and an explanation through the contact page. We review reports and correct or hide an item when a problem is verified.")
+        ],
+    },
     "about": {
         "title_ar": "من نحن", "title_en": "About Us",
         "sections_ar": [
@@ -8570,17 +8665,19 @@ def contact():
     ), 200
 
 def _story_is_search_indexable(story: dict[str, Any]) -> bool:
-    """Keep low-content/source-only pages out of XML sitemaps to match their noindex metadata."""
+    """Keep thin, source-only and headline-only pages out of XML sitemaps."""
     if story.get("is_demo") or story.get("headline_only") or story.get("source_only"):
         return False
     title = str(story.get("title") or "").strip()
     summary = str(story.get("summary") or "").strip()
     content = str(story.get("content") or "").strip()
+    language = str(story.get("display_language") or story.get("original_language") or "").casefold()
     return bool(
         story.get("source_url")
         and title
         and summary
-        and len(content) >= 180
+        and not _summary_repeats_title(title, summary)
+        and _editorial_body_is_substantive(content, language)
     )
 
 
@@ -9557,8 +9654,16 @@ def admin_articles():
                         notice = "يجب أن يضيف الملخص معلومة مستقلة عن العنوان، لا أن يكرر صياغته."
                     elif any(not _text_matches_language(values[field], field[-2:]) for field in ("title_ar", "summary_ar", "content_ar")) or any(not _text_matches_language(values[field], "en") for field in ("title_en", "summary_en", "content_en")):
                         notice = "راجع اللغة في كل حقل: النص العربي في حقول العربية والإنجليزي في حقول الإنجليزية."
-                    elif len(values["content_ar"]) < 180 or len(values["content_en"]) < 180:
-                        notice = "التفاصيل في كل لغة قصيرة جدًا. أضف سياقًا أصليًا موثقًا (180 حرفًا على الأقل) أو راجع المصدر قبل الحفظ."
+                    elif not _editorial_body_is_substantive(
+                        _normalise_summary_body(values["summary_ar"], values["content_ar"]), "ar"
+                    ) or not _editorial_body_is_substantive(
+                        _normalise_summary_body(values["summary_en"], values["content_en"]), "en"
+                    ):
+                        notice = (
+                            f"التفاصيل يجب أن تتضمن سياقًا أصليًا كافيًا في كل لغة "
+                            f"(على الأقل {MIN_EDITORIAL_BODY_WORDS} كلمة و{MIN_EDITORIAL_BODY_CHARS} حرفًا)، "
+                            "ولا يكفي تكرار الملخص."
+                        )
                     else:
                         values["read_minutes"] = max(1, min(99, (max(len(values["content_ar"]), len(values["content_en"])) + 899) // 900))
                         notice = "تم حفظ التعديلات التحريرية." if _admin_save_article(slug, values) else "تعذر حفظ التعديلات في قاعدة البيانات."
@@ -9624,8 +9729,16 @@ def admin_articles():
                         notice = "راجع اللغة في كل حقل: النص العربي في حقول العربية والإنجليزي في حقول الإنجليزية."
                     elif _summary_repeats_title(values["title_ar"], values["summary_ar"]) or _summary_repeats_title(values["title_en"], values["summary_en"]):
                         notice = "اكتب ملخصًا مستقلًا لكل عنوان."
-                    elif len(values["content_ar"]) < 180 or len(values["content_en"]) < 180:
-                        notice = "أضف تفاصيل أصلية موثقة لا تقل عن 180 حرفًا في كل لغة. لا تنسخ نص المقال كاملًا."
+                    elif not _editorial_body_is_substantive(
+                        _normalise_summary_body(values["summary_ar"], values["content_ar"]), "ar"
+                    ) or not _editorial_body_is_substantive(
+                        _normalise_summary_body(values["summary_en"], values["content_en"]), "en"
+                    ):
+                        notice = (
+                            f"أضف تفاصيل أصلية كافية في كل لغة "
+                            f"(على الأقل {MIN_EDITORIAL_BODY_WORDS} كلمة و{MIN_EDITORIAL_BODY_CHARS} حرفًا). "
+                            "لا تكرر الملخص أو تنسخ نص المقال كاملًا."
+                        )
                     else:
                         values["read_minutes"] = max(1, min(99, (max(len(values["content_ar"]), len(values["content_en"])) + 899) // 900))
                         create_status = _admin_create_article(values)
