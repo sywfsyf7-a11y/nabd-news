@@ -2142,7 +2142,7 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
         )
         self.assertIn("article.headline_only", source)
         self.assertIn("article.source_only", source)
-        self.assertIn("(article.content|length < 600)", source)
+        self.assertIn("(article.content|length < 320 or article.content.split()|length < 45)", source)
         self.assertIn('content="noindex,follow"', source)
 
     def test_content_audit_treats_google_news_url_as_wrapper_not_publisher(self):
