@@ -30,6 +30,21 @@ class SiteExperienceTests(unittest.TestCase):
         with world_pulse._DISPLAY_STORIES_REFRESHING_LOCK:
             world_pulse._DISPLAY_STORIES_REFRESHING.clear()
 
+    def test_editorial_standards_are_public_and_disclose_automated_workflows(self):
+        client = world_pulse.app.test_client()
+        arabic = client.get("/page/editorial?lang=ar")
+        english = client.get("/page/editorial?lang=en")
+
+        self.assertEqual(arabic.status_code, 200)
+        self.assertEqual(english.status_code, 200)
+        arabic_text = arabic.get_data(as_text=True)
+        english_text = english.get_data(as_text=True)
+        self.assertIn("المعايير التحريرية", arabic_text)
+        self.assertIn("لا ندّعي أن كل مادة خضعت لمراجعة بشرية مستقلة", arabic_text)
+        self.assertIn("Editorial Standards", english_text)
+        self.assertIn("we do not claim that every item receives independent human review", english_text)
+        self.assertIn("Headline or short feed excerpt alone is not enough", english_text)
+
     def test_in_process_article_working_set_is_bounded_and_keeps_recent_stories(self):
         base = datetime(2026, 10, 1, tzinfo=timezone.utc)
         rows = [
