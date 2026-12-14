@@ -7765,8 +7765,25 @@ def _has_useful_article_details(row: dict[str, Any]) -> bool:
 
 def _build_display_stories(lang: str) -> list[dict[str, Any]]:
     live: list[dict[str, Any]] = []
+    audit = {
+        "archive_rows": 0,
+        "native_language": 0,
+        "eligible_category_and_source": 0,
+        "rights_limited": 0,
+        "weak_summary": 0,
+        "body_under_char_floor": 0,
+        "body_under_word_floor": 0,
+        "body_low_unique_words": 0,
+        "editorially_substantive": 0,
+    }
+    body_char_counts: list[int] = []
+    body_word_counts: list[int] = []
     for original in _all_live_articles():
+        audit["archive_rows"] += 1
         source_lang = str(original.get("original_language") or "").casefold()
+        if source_lang != lang:
+            continue
+        audit["native_language"] += 1
         has_display_title = bool(original.get(f"title_{lang}") or original.get(f"title_{source_lang}"))
         source_title = original.get(f"title_{source_lang}") or original.get(f"title_{lang}") or ""
         if (
@@ -7785,11 +7802,50 @@ def _build_display_stories(lang: str) -> list[dict[str, Any]]:
             row["category"] = corrected_category
         if row.get("category") not in CATEGORY_NAMES or not _story_allowed_in_display_language(row, lang):
             continue
+        audit["eligible_category_and_source"] += 1
+        source_domain = str(row.get("source_domain") or "")
+        source_name = str(row.get("source_name") or "")
+        source_url = str(row.get("source_url") or "")
+        if _is_headline_only_domain(source_domain) or _publisher_requires_license(source_name, (source_url,)):
+            audit["rights_limited"] += 1
+            continue
+        summary = _clean_text(row.get(f"summary_{lang}") or "", 1400)
+        body = _clean_text(row.get(f"content_{lang}") or "", 12000)
+        details = _normalise_summary_body(summary, body)
+        tokens = _editorial_text_key(details).split()
+        body_char_counts.append(len(details))
+        body_word_counts.append(len(tokens))
+        if (
+            not summary
+            or len(summary) < 40
+            or len(tokens) < 8
+            or _summary_repeats_title(str(row.get(f"title_{lang}") or ""), summary)
+        ):
+            audit["weak_summary"] += 1
+        if len(details) < MIN_EDITORIAL_BODY_CHARS:
+            audit["body_under_char_floor"] += 1
+        if len(tokens) < MIN_EDITORIAL_BODY_WORDS:
+            audit["body_under_word_floor"] += 1
+        if len(set(tokens)) < max(30, MIN_EDITORIAL_BODY_WORDS // 2):
+            audit["body_low_unique_words"] += 1
         # Keep weak records in the durable archive, but do not send readers to a page
         # that contains only a generic "not enough information" fallback.
         if not _has_useful_article_details(row):
             continue
+        audit["editorially_substantive"] += 1
         live.append(row)
+    def median(values: list[int]) -> int:
+        ordered = sorted(values)
+        return ordered[len(ordered) // 2] if ordered else 0
+    logger.info(
+        "Display editorial-quality distribution: language=%s archive=%d native=%d eligible=%d rights_limited=%d weak_summary=%d body_lt_%d_chars=%d body_lt_%d_words=%d low_unique_words=%d substantive=%d body_median_chars=%d body_median_words=%d",
+        lang, audit["archive_rows"], audit["native_language"],
+        audit["eligible_category_and_source"], audit["rights_limited"],
+        audit["weak_summary"], MIN_EDITORIAL_BODY_CHARS, audit["body_under_char_floor"],
+        MIN_EDITORIAL_BODY_WORDS, audit["body_under_word_floor"],
+        audit["body_low_unique_words"], audit["editorially_substantive"],
+        median(body_char_counts), median(body_word_counts),
+    )
     live.sort(
         key=lambda item: item.get("published_at") or item.get("fetched_at") or datetime(1970, 1, 1, tzinfo=timezone.utc),
         reverse=True,
