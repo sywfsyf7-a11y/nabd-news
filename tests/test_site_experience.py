@@ -209,7 +209,7 @@ class SiteExperienceTests(unittest.TestCase):
                 "en": {"bbc.com", "espn.com", "skysports.com", "theathletic.com"},
             },
             "science": {
-                "ar": {"nationalgeographic.com", "aljazeera.net"},
+                "ar": {"nationalgeographic.com", "aljazeera.net", "aawsat.com"},
                 "en": {"nasa.gov", "jpl.nasa.gov", "space.com", "livescience.com", "scientificamerican.com", "nature.com"},
             },
             "culture": {
