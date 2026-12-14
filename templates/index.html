@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#111827">
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
   <meta name="description" content="{% if page == 'article' and article %}{{ article.summary|striptags|truncate(155, True, '…') }}{% elif page == 'legal' %}{{ legal_body|striptags|truncate(155, True, '…') }}{% elif page == 'search' %}{{ ('نتائج البحث عن ' if lang == 'ar' else 'Search results for ') ~ (search_query or '') }}{% else %}{{ ui.hero_text }}{% endif %}">
-  {% if page == 'search' or (page == 'article' and article and (article.headline_only or article.source_only or (article.content|length < 180))) %}<meta name="robots" content="noindex,follow">{% else %}<meta name="robots" content="index,follow,max-image-preview:large">{% endif %}
+  {% if page == 'search' or (page == 'article' and article and (article.headline_only or article.source_only or (article.content|length < 600))) %}<meta name="robots" content="noindex,follow">{% else %}<meta name="robots" content="index,follow,max-image-preview:large">{% endif %}
   {% if adsense_account_id %}<meta name="google-adsense-account" content="{{ adsense_account_id }}">{% endif %}
   <meta property="og:site_name" content="{{ site_name }}">
   <meta property="og:type" content="{% if page == 'article' %}article{% else %}website{% endif %}">
@@ -228,7 +228,7 @@
             {% set story_href = url_for('article', slug=story.slug, lang=lang) %}
             <article class="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
               <p class="mb-2 text-xs font-bold text-pulse">{{ story.category_label }} · {{ story.source_name or ui.source }}</p>
-              <h2 class="text-lg font-extrabold leading-8"><a href="{{ story_href }}" dir="{{ 'rtl' if story.display_language == 'ar' else 'ltr' }}" lang="{{ story.display_language or lang }}">{{ story.title }}</a></h2>
+              <h2 class="text-lg font-extrabold leading-8"><a href="{{ story_href }}" {% if story.source_only %}target="_blank" rel="noopener noreferrer"{% endif %} dir="{{ 'rtl' if story.display_language == 'ar' else 'ltr' }}" lang="{{ story.display_language or lang }}">{{ story.title }}</a></h2>
               {% if not story.headline_only %}<p dir="{{ 'rtl' if story.display_language == 'ar' else 'ltr' }}" lang="{{ story.display_language or lang }}" class="mt-3 line-clamp-4 text-sm leading-7 text-slate-600">{{ story.summary }}</p>{% endif %}
               {% if story.translation_fallback %}<p class="mt-3 text-[11px] leading-5 text-slate-400">{{ 'المحتوى معروض بلغة المصدر لعدم توفر ترجمة مكتملة بهذه اللغة بعد.' if lang == 'ar' else 'Shown in its original language because a complete translation is not available yet.' }}</p>{% endif %}
               <a class="mt-4 inline-block text-sm font-bold text-pulse" href="{{ story_href }}">{{ 'اقرأ الخبر' if lang == 'ar' else 'Read story' }} ←</a>
@@ -277,7 +277,7 @@
           <div class="flex shrink-0 items-center gap-2 rounded-xl bg-pulse px-3 py-2.5 text-xs font-extrabold text-white sm:px-4 sm:text-sm">
             <span class="h-2 w-2 rounded-full bg-white"></span>{{ ui.latest }}
           </div>
-          {% set breaking_href = url_for('article', slug=breaking_story.slug, lang=lang) %}
+          {% set breaking_href = breaking_story.source_url if breaking_story.source_only else url_for('article', slug=breaking_story.slug, lang=lang) %}
           <a href="{{ breaking_href }}" class="ticker-track flex min-w-0 flex-1 items-center justify-between gap-3 px-1 py-1 text-sm font-semibold leading-6 transition hover:text-pulse sm:text-base">
             <span class="line-clamp-2" dir="{{ 'rtl' if breaking_story.display_language == 'ar' else 'ltr' }}" lang="{{ breaking_story.display_language or lang }}">{{ breaking_story.title }}</span>
             <span class="hidden shrink-0 text-xs font-medium text-slate-400 sm:inline">{{ breaking_story.published_label }}</span>
@@ -297,9 +297,9 @@
         {% if stories %}
           <div class="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
             {% for story in stories %}
-              {% set story_href = url_for('article', slug=story.slug, lang=lang) %}
+              {% set story_href = story.source_url if story.source_only else url_for('article', slug=story.slug, lang=lang) %}
               <article class="group flex h-full flex-col overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-sm transition duration-300 hover:-translate-y-1 hover:border-slate-300 hover:shadow-soft">
-                <a href="{{ story_href }}" class="relative block aspect-[16/9] overflow-hidden bg-slate-200" tabindex="-1" aria-hidden="true">
+                <a href="{{ story_href }}" {% if story.source_only %}target="_blank" rel="noopener noreferrer"{% endif %} class="relative block aspect-[16/9] overflow-hidden bg-slate-200" tabindex="-1" aria-hidden="true">
                   <div aria-hidden="true" class="absolute inset-0 z-0 h-full w-full bg-gradient-to-br from-ink via-slate-800 to-slate-600"></div>
                   <img src="{{ story.image_url }}" data-fallback-src="{{ story.image_fallback_url }}" alt="{{ story.title }}" loading="{{ 'eager' if loop.first else 'lazy' }}" fetchpriority="{{ 'high' if loop.first else 'auto' }}" decoding="async" class="absolute inset-0 z-[1] h-full w-full object-cover transition duration-700 group-hover:scale-105" onerror="if(this.dataset.fallbackSrc){this.onerror=null;this.src=this.dataset.fallbackSrc;}">
                   <span class="absolute {{ 'right-4' if lang == 'ar' else 'left-4' }} top-4 rounded-full border border-white/25 bg-ink/80 px-3 py-1.5 text-xs font-bold text-white backdrop-blur">{{ story.category_label }}</span>
@@ -321,7 +321,7 @@
                     <time>{{ story.published_label }}</time>
                   </div>
                   <h3 class="mb-3 text-lg font-extrabold leading-8 tracking-tight transition group-hover:text-pulse sm:text-xl">
-                    <a href="{{ story_href }}" dir="{{ 'rtl' if story.display_language == 'ar' else 'ltr' }}" lang="{{ story.display_language or lang }}">{{ story.title }}</a>
+                    <a href="{{ story_href }}" {% if story.source_only %}target="_blank" rel="noopener noreferrer"{% endif %} dir="{{ 'rtl' if story.display_language == 'ar' else 'ltr' }}" lang="{{ story.display_language or lang }}">{{ story.title }}</a>
                   </h3>
                   {% if not story.headline_only %}<p dir="{{ 'rtl' if story.display_language == 'ar' else 'ltr' }}" lang="{{ story.display_language or lang }}" class="mb-6 line-clamp-3 text-sm leading-7 text-slate-600">{{ story.summary }}</p>{% endif %}
                   {% if story.translation_fallback %}<p class="mb-3 text-[11px] leading-5 text-slate-400">{{ 'المحتوى معروض بلغة المصدر لعدم توفر ترجمة مكتملة بهذه اللغة بعد.' if lang == 'ar' else 'Shown in its original language because a complete translation is not available yet.' }}</p>{% endif %}
@@ -551,6 +551,7 @@
     <div class="mx-auto flex max-w-7xl flex-col gap-4 px-4 py-8 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
       <a href="{{ url_for('index', lang=lang) }}" class="flex items-center gap-2 font-extrabold"><span class="grid h-8 w-8 place-items-center rounded-xl bg-pulse text-white text-xs">{{ 'نبض' if lang == 'ar' else 'NN' }}</span>{{ site_name }}</a>
       <div class="flex flex-wrap gap-x-4 gap-y-2 text-xs font-semibold text-slate-500">
+        <a class="hover:text-pulse" href="{{ url_for('static_page', page_key='editorial', lang=lang) }}">{{ 'المعايير التحريرية' if lang == 'ar' else 'Editorial Standards' }}</a>
         <a class="hover:text-pulse" href="{{ url_for('static_page', page_key='privacy', lang=lang) }}">{{ 'سياسة الخصوصية' if lang == 'ar' else 'Privacy Policy' }}</a>
         <a class="hover:text-pulse" href="{{ url_for('static_page', page_key='terms', lang=lang) }}">{{ 'شروط الاستخدام' if lang == 'ar' else 'Terms of Service' }}</a>
         <a class="hover:text-pulse" href="{{ url_for('static_page', page_key='about', lang=lang) }}">{{ 'من نحن' if lang == 'ar' else 'About Us' }}</a>

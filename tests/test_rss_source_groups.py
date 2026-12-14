@@ -14,6 +14,10 @@ from urllib.error import HTTPError
 import app as world_pulse
 
 
+VALID_AR_BODY = "توضح المادة المنشورة أن التطور المعلن يرتبط بخطوة محددة يعمل عليها الفريق المعني، وتشرح المعلومات المتاحة الهدف المباشر من هذه الخطوة وما الذي سيجري في المرحلة التالية. ويعرض التقرير الوقائع التي ذكرها الناشر، ويفصل بين ما تم تأكيده وما لا يزال قيد الدراسة، من دون إضافة تواريخ أو أرقام أو تصريحات لم يوردها المصدر. كما يبيّن السياق الذي قدمته الجهة المعنية، والجهات المذكورة في الخبر، وطبيعة الإجراءات التي جرى الإعلان عنها. وتشير المادة إلى أن تفاصيل إضافية قد تصدر بعد استكمال المراجعة المحددة، لكنها لا تقدم موعداً نهائياً أو نتيجة لم تعلن بعد. لذلك يقتصر هذا العرض على المعلومات الواردة في النص الأصلي، ويوضح حدود ما تسمح به البيانات المتاحة للقارئ، ويشرح النقاط المؤكدة بصورة مرتبة ومباشرة دون أن ينسب إلى المصدر معلومات لم يذكرها."
+VALID_EN_BODY = "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open."
+
+
 class RSSPublisherGroupTests(unittest.TestCase):
     def _patch_rss_catalogue(self):
         return (
@@ -233,10 +237,10 @@ class GeminiRequestBudgetTests(unittest.TestCase):
                     "index": index,
                     "title_ar": "عنوان صحفي عربي واضح",
                     "title_en": "A clear English news headline",
-                    "summary_ar": "ملخص عربي مستقل يستند إلى مقتطف الناشر.",
+                    "summary_ar": "ملخص عربي مستقل يستند إلى مقتطف الناشر ويعرض الوقائع والسياق المتاح.",
                     "summary_en": "An independent English summary based on the publisher excerpt.",
-                    "content_ar": "تفاصيل الخبر من نص المصدر دون اختلاق وقائع. " + ("تفصيل متاح. " * 18),
-                    "content_en": "Story details from source text without invented facts. " + ("Available detail. " * 18),
+                    "content_ar": VALID_AR_BODY,
+                    "content_en": VALID_EN_BODY,
                 })
             return SimpleNamespace(text=json.dumps({"stories": stories}))
 
@@ -302,10 +306,10 @@ class GeminiRequestBudgetTests(unittest.TestCase):
                     "index": index,
                     "title_ar": "عنوان صحفي عربي واضح",
                     "title_en": "A clear English news headline",
-                    "summary_ar": "ملخص عربي مستقل يستند إلى مقتطف المصدر.",
+                    "summary_ar": "ملخص عربي مستقل يستند إلى مقتطف المصدر ويشرح سياق الخبر والوقائع المؤكدة.",
                     "summary_en": "An independent English summary based on the source excerpt.",
-                    "content_ar": "تفاصيل الخبر من النص المتاح دون إضافة وقائع غير مثبتة. " + ("تفصيل موثق. " * 18),
-                    "content_en": "Story details from available source text without invented facts. " + ("Verified detail. " * 18),
+                    "content_ar": VALID_AR_BODY,
+                    "content_en": VALID_EN_BODY,
                 })
             return SimpleNamespace(text=json.dumps({"stories": stories}))
 
@@ -370,8 +374,8 @@ class GeminiRequestBudgetTests(unittest.TestCase):
                     "title_en": "A clear English news headline",
                     "summary_ar": "ملخص عربي مستقل يذكر الوقائع الموجودة في المقتطف.",
                     "summary_en": "An independent English summary containing the facts in the excerpt.",
-                    "content_ar": "تفاصيل الخبر اعتماداً على النص المتاح دون اختلاق معلومات. " + ("تفصيل متاح. " * 18),
-                    "content_en": "Story details from the available source text without invented facts. " + ("Available detail. " * 18),
+                    "content_ar": VALID_AR_BODY,
+                    "content_en": VALID_EN_BODY,
                 })
             return SimpleNamespace(text=json.dumps({"stories": stories}))
 
@@ -432,8 +436,8 @@ class GeminiRequestBudgetTests(unittest.TestCase):
                     "title_en": "A clear English news headline",
                     "summary_ar": "ملخص عربي مستقل يستند إلى مقتطف المصدر المتاح.",
                     "summary_en": "An independent English summary based on the available source excerpt.",
-                    "content_ar": "تفاصيل الخبر من المعلومات المتاحة دون إضافة وقائع غير مثبتة. " + ("تفصيل موثق. " * 20),
-                    "content_en": "Story details based on the available information without adding unsupported facts. " + ("Verified detail. " * 20),
+                    "content_ar": VALID_AR_BODY,
+                    "content_en": VALID_EN_BODY,
                 })
             return SimpleNamespace(text=json.dumps({"stories": stories}))
 

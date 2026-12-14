@@ -7,6 +7,10 @@ from unittest.mock import patch
 import app as world_pulse
 
 
+VALID_AR_BODY = "توضح المادة المنشورة أن التطور المعلن يرتبط بخطوة محددة يعمل عليها الفريق المعني، وتشرح المعلومات المتاحة الهدف المباشر من هذه الخطوة وما الذي سيجري في المرحلة التالية. ويعرض التقرير الوقائع التي ذكرها الناشر، ويفصل بين ما تم تأكيده وما لا يزال قيد الدراسة، من دون إضافة تواريخ أو أرقام أو تصريحات لم يوردها المصدر. كما يبيّن السياق الذي قدمته الجهة المعنية، والجهات المذكورة في الخبر، وطبيعة الإجراءات التي جرى الإعلان عنها. وتشير المادة إلى أن تفاصيل إضافية قد تصدر بعد استكمال المراجعة المحددة، لكنها لا تقدم موعداً نهائياً أو نتيجة لم تعلن بعد. لذلك يقتصر هذا العرض على المعلومات الواردة في النص الأصلي، ويوضح حدود ما تسمح به البيانات المتاحة للقارئ، ويشرح النقاط المؤكدة بصورة مرتبة ومباشرة دون أن ينسب إلى المصدر معلومات لم يذكرها."
+VALID_EN_BODY = "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open."
+
+
 class SourcePolicyTests(unittest.TestCase):
     def setUp(self):
         self._display_cache_temp = tempfile.TemporaryDirectory()
@@ -17,6 +21,13 @@ class SourcePolicyTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         with world_pulse._DISPLAY_STORIES_CACHE_LOCK:
             world_pulse._DISPLAY_STORIES_CACHE.clear()
+
+    def test_public_article_body_gate_requires_distinct_native_language_detail(self):
+        self.assertTrue(world_pulse._editorial_body_is_substantive(VALID_AR_BODY, "ar"))
+        self.assertTrue(world_pulse._editorial_body_is_substantive(VALID_EN_BODY, "en"))
+        self.assertFalse(world_pulse._editorial_body_is_substantive("تفاصيل قصيرة عن الخبر.", "ar"))
+        self.assertFalse(world_pulse._editorial_body_is_substantive("repeated " * 100, "en"))
+        self.assertFalse(world_pulse._editorial_body_is_substantive(VALID_EN_BODY, "ar"))
 
     def test_category_publisher_allowlist_accepts_subdomains(self):
         self.assertEqual(
@@ -37,8 +48,8 @@ class SourcePolicyTests(unittest.TestCase):
             "category": "technology",
             "original_language": "ar",
             "title_ar": "تطور تقني جديد في المنطقة",
-            "summary_ar": "يعرض المصدر تفاصيل التطور التقني الجديد للمستخدمين.",
-            "content_ar": "يوضح التقرير تفاصيل إضافية عن التطور التقني الجديد والسياق الذي عرضه المصدر دون إضافة معلومات غير مؤكدة.",
+            "summary_ar": "يعرض المصدر تفاصيل التطور التقني الجديد للمستخدمين ويشرح السياق المتاح.",
+            "content_ar": VALID_AR_BODY,
         }
         english_story = {
             "slug": "english-cache-story",
@@ -48,8 +59,8 @@ class SourcePolicyTests(unittest.TestCase):
             "category": "technology",
             "original_language": "en",
             "title_en": "A new technology update is announced",
-            "summary_en": "The publisher describes a specific update to its technology product.",
-            "content_en": "The report describes the update and the context supplied by the publisher without adding unsupported claims or background details.",
+            "summary_en": "The publisher describes a specific update to its technology product and the context supplied.",
+            "content_en": VALID_EN_BODY,
         }
         with tempfile.TemporaryDirectory() as tmp:
             cache_path = os.path.join(tmp, "display-cache.json")
@@ -144,17 +155,8 @@ class SourcePolicyTests(unittest.TestCase):
 
 
     def test_display_pools_contain_only_their_source_language(self):
-        arabic_body = (
-            "يوضح المصدر التطور الأساسي والسياق المتاح بشأن الموضوع. وتعرض هذه المادة المعلومات "
-            "المؤكدة من الناشر فقط، ولا تضيف أرقاماً أو تواريخ أو تصريحات أو خلفيات غير موثقة. "
-            "وإذا لم تتوفر تفاصيل إضافية موثوقة، يبقى الملخص مقتصراً على ما أمكن التحقق منه."
-        )
-        english_body = (
-            "The source describes the core development and the available context. This brief keeps "
-            "to information supported by the publisher and adds no unverified figures, dates, quotes, "
-            "or background. Where additional reliable details are unavailable, the summary stays "
-            "limited to what can be verified from the supplied source material."
-        )
+        arabic_body = VALID_AR_BODY
+        english_body = VALID_EN_BODY
         rows = [
             {
                 "slug": "ar-translated", "source_url": "https://aitnews.com/story-a",
@@ -172,7 +174,7 @@ class SourcePolicyTests(unittest.TestCase):
                 "source_name": "Saudi Gamer", "source_domain": "saudigamer.com",
                 "category": "gaming", "original_language": "ar",
                 "title_ar": "تفاصيل لعبة جديدة من سعودي جيمر",
-                "summary_ar": "يتناول الخبر إعلاناً جديداً في عالم الألعاب.",
+                "summary_ar": "يتناول الخبر إعلاناً جديداً في عالم الألعاب ويشرح التحديث وسياقه وما ذكره الناشر.",
                 "content_ar": arabic_body,
                 "title_en": "", "summary_en": "", "content_en": "",
             },
@@ -217,7 +219,7 @@ class SourcePolicyTests(unittest.TestCase):
         arabic_slugs = {story["slug"] for story in arabic}
         english_slugs = {story["slug"] for story in english}
         self.assertEqual(arabic_slugs, {"ar-translated", "ar-only"})
-        self.assertEqual(english_slugs, {"en-translated", "en-only", "bbc-headline"})
+        self.assertEqual(english_slugs, {"en-translated", "en-only"})
         self.assertTrue(all(story["original_language"] == "ar" for story in arabic))
         self.assertTrue(all(story["display_language"] == "ar" for story in arabic))
         self.assertTrue(all(story["original_language"] == "en" for story in english))
@@ -833,7 +835,7 @@ class SourcePolicyTests(unittest.TestCase):
         self.assertTrue(world_pulse._is_gemini_transient_server_error(RuntimeError("504 Gateway Timeout")))
         self.assertFalse(world_pulse._is_gemini_transient_server_error(RuntimeError("invalid JSON")))
 
-    def test_database_source_language_brief_remains_displayable_without_bilingual_body(self):
+    def test_database_source_language_brief_stays_archived_without_a_substantive_body(self):
         from unittest.mock import patch
 
         article = {
@@ -854,10 +856,9 @@ class SourcePolicyTests(unittest.TestCase):
         }
         with patch.object(world_pulse, "_all_live_articles", return_value=[article]):
             stories = world_pulse._get_display_stories("en")
-        self.assertEqual(len(stories), 1)
-        self.assertEqual(stories[0]["title"], "A verified source headline")
-        self.assertEqual(stories[0]["summary"], article["summary_en"])
-        self.assertEqual(stories[0]["content"], "")
+        self.assertEqual(stories, [])
+        self.assertEqual(article["title_en"], "A verified source headline")
+        self.assertEqual(article["summary_en"], "A short source-language excerpt about the reported development.")
 
     def test_image_storage_diagnostic_saves_and_reads_without_gemini(self):
         from unittest.mock import patch
@@ -1600,18 +1601,10 @@ class NewImageProviderPersistenceTests(unittest.TestCase):
             "source_name": "The Verge",
             "title_en": "New technology policy announced",
             "summary_en": "The company announced a policy update for its technology product.",
-            "content_en": (
-                "The publisher reports a policy update for its technology product. "
-                "The available report describes the announced change and its stated context, "
-                "without adding unsupported names, dates, figures, causes, or background details."
-            ),
+            "content_en": "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open.",
             "title_ar": "الإعلان عن سياسة تقنية جديدة",
             "summary_ar": "أعلنت الشركة تحديثاً للسياسة المتعلقة بمنتجها التقني.",
-            "content_ar": (
-                "أفادت المادة المتاحة بأن الشركة أعلنت تحديثاً للسياسة المتعلقة بمنتجها التقني. "
-                "وتوضح المعلومات المنشورة طبيعة التغيير والسياق الذي ذكره المصدر، دون إضافة "
-                "أسماء أو تواريخ أو أرقام أو أسباب لم ترد في المادة الأصلية."
-            ),
+            "content_ar": "توضح المادة المنشورة أن التطور المعلن يرتبط بخطوة محددة يعمل عليها الفريق المعني، وتشرح المعلومات المتاحة الهدف المباشر من هذه الخطوة وما الذي سيجري في المرحلة التالية. ويعرض التقرير الوقائع التي ذكرها الناشر، ويفصل بين ما تم تأكيده وما لا يزال قيد الدراسة، من دون إضافة تواريخ أو أرقام أو تصريحات لم يوردها المصدر. كما يبيّن السياق الذي قدمته الجهة المعنية، والجهات المذكورة في الخبر، وطبيعة الإجراءات التي جرى الإعلان عنها. وتشير المادة إلى أن تفاصيل إضافية قد تصدر بعد استكمال المراجعة المحددة، لكنها لا تقدم موعداً نهائياً أو نتيجة لم تعلن بعد. لذلك يقتصر هذا العرض على المعلومات الواردة في النص الأصلي، ويوضح حدود ما تسمح به البيانات المتاحة للقارئ، ويشرح النقاط المؤكدة بصورة مرتبة ومباشرة دون أن ينسب إلى المصدر معلومات لم يذكرها.",
         }
         self.assertTrue(world_pulse._row_allowed_on_language_site(row, "ar"))
         translated = world_pulse._normalise_story(row, "ar")

@@ -13,6 +13,10 @@ from unittest.mock import MagicMock, patch
 import app as world_pulse
 
 
+VALID_AR_BODY = "توضح المادة المنشورة أن التطور المعلن يرتبط بخطوة محددة يعمل عليها الفريق المعني، وتشرح المعلومات المتاحة الهدف المباشر من هذه الخطوة وما الذي سيجري في المرحلة التالية. ويعرض التقرير الوقائع التي ذكرها الناشر، ويفصل بين ما تم تأكيده وما لا يزال قيد الدراسة، من دون إضافة تواريخ أو أرقام أو تصريحات لم يوردها المصدر. كما يبيّن السياق الذي قدمته الجهة المعنية، والجهات المذكورة في الخبر، وطبيعة الإجراءات التي جرى الإعلان عنها. وتشير المادة إلى أن تفاصيل إضافية قد تصدر بعد استكمال المراجعة المحددة، لكنها لا تقدم موعداً نهائياً أو نتيجة لم تعلن بعد. لذلك يقتصر هذا العرض على المعلومات الواردة في النص الأصلي، ويوضح حدود ما تسمح به البيانات المتاحة للقارئ، ويشرح النقاط المؤكدة بصورة مرتبة ومباشرة دون أن ينسب إلى المصدر معلومات لم يذكرها."
+VALID_EN_BODY = "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open."
+
+
 class SiteExperienceTests(unittest.TestCase):
     def setUp(self):
         self._display_cache_temp = tempfile.TemporaryDirectory()
@@ -25,6 +29,21 @@ class SiteExperienceTests(unittest.TestCase):
             world_pulse._DISPLAY_STORIES_CACHE.clear()
         with world_pulse._DISPLAY_STORIES_REFRESHING_LOCK:
             world_pulse._DISPLAY_STORIES_REFRESHING.clear()
+
+    def test_editorial_standards_are_public_and_disclose_automated_workflows(self):
+        client = world_pulse.app.test_client()
+        arabic = client.get("/page/editorial?lang=ar")
+        english = client.get("/page/editorial?lang=en")
+
+        self.assertEqual(arabic.status_code, 200)
+        self.assertEqual(english.status_code, 200)
+        arabic_text = arabic.get_data(as_text=True)
+        english_text = english.get_data(as_text=True)
+        self.assertIn("المعايير التحريرية", arabic_text)
+        self.assertIn("لا ندّعي أن كل مادة خضعت لمراجعة بشرية مستقلة", arabic_text)
+        self.assertIn("Editorial Standards", english_text)
+        self.assertIn("we do not claim that every item receives independent human review", english_text)
+        self.assertIn("headline or short feed excerpt alone is not enough", english_text)
 
     def test_in_process_article_working_set_is_bounded_and_keeps_recent_stories(self):
         base = datetime(2026, 10, 1, tzinfo=timezone.utc)
@@ -317,9 +336,9 @@ class SiteExperienceTests(unittest.TestCase):
             "original_language": "ar",
             "title_ar": "عنوان الخبر من سعودي جيمر",
             "title_en": "",
-            "summary_ar": "ملخص عربي قصير عن الخبر.",
+            "summary_ar": "يعرض المصدر إعلاناً محدداً ويشرح سياقه والمرحلة التالية التي ذكرها الناشر.",
             "summary_en": "",
-            "content_ar": "تفاصيل المصدر المتاحة عن الخبر تبقى في لغتها الأصلية.",
+            "content_ar": VALID_AR_BODY,
             "content_en": "",
             "image_url": "",
             "image_source": "none",
@@ -331,7 +350,9 @@ class SiteExperienceTests(unittest.TestCase):
         story = world_pulse._normalise_story(row, "ar")
         self.assertEqual(story["title"], "عنوان الخبر من سعودي جيمر")
         self.assertEqual(story["display_language"], "ar")
-        self.assertEqual(story["summary"], "ملخص عربي قصير عن الخبر.")
+        self.assertIn("يعرض المصدر إعلاناً محدداً", story["summary"])
+        self.assertTrue(world_pulse._has_useful_article_details(row))
+        self.assertFalse(story["source_only"])
         self.assertTrue(world_pulse._row_allowed_on_language_site(row, "ar"))
         self.assertTrue(world_pulse._row_allowed_on_language_site(row, "en"))
         self.assertTrue(world_pulse._story_allowed_in_display_language(row, "ar"))
@@ -423,6 +444,8 @@ class SiteExperienceTests(unittest.TestCase):
         self.assertTrue(story["content"])
         self.assertIn("three bus routes", story["content"])
         self.assertTrue(story["details_from_source_excerpt"])
+        self.assertTrue(story["source_only"])
+        self.assertFalse(world_pulse._has_useful_article_details(raw))
 
     def test_single_sentence_excerpt_is_not_silently_hidden_as_details(self):
         excerpt = "The city council approved the plan after a public vote."
@@ -443,6 +466,8 @@ class SiteExperienceTests(unittest.TestCase):
         self.assertTrue(story["content"])
         self.assertIn("public vote", story["content"])
         self.assertTrue(story["details_from_source_excerpt"])
+        self.assertTrue(story["source_only"])
+        self.assertFalse(world_pulse._has_useful_article_details(raw))
 
 
     def test_missing_photo_uses_local_topic_art_fallback(self):
@@ -641,8 +666,18 @@ class SiteExperienceTests(unittest.TestCase):
 
     def test_article_route_reuses_warm_display_pool_without_database_scan(self):
         stories = [
-            {"slug": "story-one", "category": "technology", "title": "Short title"},
-            {"slug": "story-two", "category": "technology", "title": "Related story"},
+            {
+                "slug": "story-one", "category": "technology", "title": "Short title",
+                "title_en": "A verified technology report", "summary_en": "The publisher describes the reported technology update and its stated context.",
+                "content_en": VALID_EN_BODY, "content": VALID_EN_BODY, "original_language": "en", "display_language": "en",
+                "source_url": "https://theverge.com/technology/story-one", "source_domain": "theverge.com", "source_name": "The Verge",
+            },
+            {
+                "slug": "story-two", "category": "technology", "title": "Related story",
+                "title_en": "A related technology report", "summary_en": "The publisher describes a separate reported technology development and its context.",
+                "content_en": VALID_EN_BODY, "content": VALID_EN_BODY, "original_language": "en", "display_language": "en",
+                "source_url": "https://theverge.com/technology/story-two", "source_domain": "theverge.com", "source_name": "The Verge",
+            },
         ]
         warm_cache = {"en": (time.monotonic(), stories)}
         with patch.object(world_pulse, "_ensure_background_scheduler"):
@@ -656,8 +691,18 @@ class SiteExperienceTests(unittest.TestCase):
 
     def test_cold_article_route_reuses_shared_display_pool_before_database_reads(self):
         stories = [
-            {"slug": "shared-story-one", "category": "technology", "title": "Shared article"},
-            {"slug": "shared-story-two", "category": "technology", "title": "Related shared article"},
+            {
+                "slug": "shared-story-one", "category": "technology", "title": "Shared article",
+                "title_en": "A verified technology report", "summary_en": "The publisher describes the reported technology update and its stated context.",
+                "content_en": VALID_EN_BODY, "content": VALID_EN_BODY, "original_language": "en", "display_language": "en",
+                "source_url": "https://theverge.com/technology/shared-one", "source_domain": "theverge.com", "source_name": "The Verge",
+            },
+            {
+                "slug": "shared-story-two", "category": "technology", "title": "Related shared article",
+                "title_en": "A related technology report", "summary_en": "The publisher describes a separate reported technology development and its context.",
+                "content_en": VALID_EN_BODY, "content": VALID_EN_BODY, "original_language": "en", "display_language": "en",
+                "source_url": "https://theverge.com/technology/shared-two", "source_domain": "theverge.com", "source_name": "The Verge",
+            },
         ]
         with patch.object(world_pulse, "_ensure_background_scheduler"):
             with patch.object(world_pulse, "current_language", return_value="en"):
@@ -903,8 +948,8 @@ class SiteExperienceTests(unittest.TestCase):
                 "category": "gaming",
                 "original_language": "en",
                 "title_en": "Nintendo announces a new console and release window",
-                "summary_en": "Nintendo shared a concrete update about the planned console release window.",
-                "content_en": "Nintendo shared a concrete update about the planned console release window and the timing described in its news item.",
+                "summary_en": "Nintendo shared a concrete update about the planned console release window and explained the timing in the publisher's report.",
+                "content_en": "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open.",
                 "is_demo": False,
             },
             {
@@ -1387,7 +1432,16 @@ class SiteExperienceTests(unittest.TestCase):
         story = {
             "slug": "shared-display-story",
             "title": "Cached normalized headline",
-            "summary": "Cached summary",
+            "summary": "A separate summary describing the publisher's reported technology update and its context.",
+            "content": "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open.",
+            "title_en": "A verified technology report",
+            "summary_en": "The publisher describes a reported technology update and explains the context it supplied.",
+            "content_en": "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open.",
+            "original_language": "en",
+            "display_language": "en",
+            "source_url": "https://theverge.com/technology/shared-display-story",
+            "source_domain": "theverge.com",
+            "source_name": "The Verge",
             "published_at": datetime(2026, 10, 18, tzinfo=timezone.utc),
             "fetched_at": datetime(2026, 10, 18, tzinfo=timezone.utc),
         }
@@ -1398,7 +1452,20 @@ class SiteExperienceTests(unittest.TestCase):
         builder.assert_not_called()
 
     def test_expired_shared_display_snapshot_is_served_while_refresh_is_scheduled(self):
-        story = {"slug": "stale-display-story", "title": "Still usable"}
+        story = {
+            "slug": "stale-display-story",
+            "title": "Still usable",
+            "summary": "The publisher describes a reported development and explains its confirmed context.",
+            "content": "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open.",
+            "title_en": "Still usable",
+            "summary_en": "The publisher describes a reported development and explains its confirmed context.",
+            "content_en": "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open.",
+            "original_language": "en",
+            "display_language": "en",
+            "source_url": "https://theverge.com/world/stale-display-story",
+            "source_domain": "theverge.com",
+            "source_name": "The Verge",
+        }
         world_pulse._write_shared_display_cache("en", [story])
         world_pulse._mark_shared_display_cache_stale()
         with patch.object(world_pulse, "_refresh_display_stories_cache_async") as refresh:
@@ -1850,7 +1917,7 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
         self.assertEqual(story["summary"], row["summary_ar"])
         self.assertTrue(story["content"])
 
-    def test_headline_only_article_opens_internal_detail_with_original_source_link(self):
+    def test_headline_only_article_redirects_to_original_publisher_not_thin_internal_page(self):
         row = {
             "slug": "bbc-headline-only",
             "source_url": "https://www.bbc.com/news/example-story",
@@ -1873,28 +1940,22 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
             with patch.object(world_pulse, "current_language", return_value="en"):
                 with patch.object(world_pulse, "_DISPLAY_STORIES_CACHE", {}):
                     with patch.object(world_pulse, "_db_fetch_article_by_slug", return_value=row):
-                        with patch.object(world_pulse, "_row_allowed_on_language_site", return_value=True):
-                            with patch.object(world_pulse, "_display_category", return_value="world"):
-                                with patch.object(world_pulse, "_db_fetch_related_articles", return_value=[]):
-                                    with patch.object(world_pulse, "_get_display_stories", side_effect=AssertionError("cold article should not rebuild homepage")) as rebuild:
-                                        with patch.object(world_pulse, "render_template", return_value="internal article page") as render:
-                                            response = world_pulse.app.test_client().get("/article/bbc-headline-only?lang=en")
-                                        rebuild.assert_not_called()
+                        with patch.object(world_pulse, "_get_display_stories", side_effect=AssertionError("cold article should not rebuild homepage")):
+                            with patch.object(world_pulse, "render_template") as render:
+                                response = world_pulse.app.test_client().get("/article/bbc-headline-only?lang=en")
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_data(as_text=True), "internal article page")
-        self.assertEqual(render.call_args.kwargs["article"]["source_url"], row["source_url"])
-        self.assertEqual(render.call_args.kwargs["article"]["content"], "")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers.get("Location"), row["source_url"])
+        render.assert_not_called()
 
-    def test_source_only_cards_open_internal_article_pages_and_keep_status_ui_hidden(self):
+    def test_source_only_cards_link_to_publishers_and_keep_status_ui_hidden(self):
         template_path = os.path.join(os.path.dirname(world_pulse.__file__), "templates", "index.html")
         with open(template_path, encoding="utf-8") as handle:
             template = handle.read()
 
-        self.assertNotIn("story.source_url if story.source_only", template)
-        self.assertNotIn("breaking_story.source_url if breaking_story.source_only", template)
-        self.assertIn("url_for('article', slug=story.slug, lang=lang)", template)
-        self.assertNotIn('{% if story.source_only %} target="_blank"', template)
+        self.assertIn("story.source_url if story.source_only", template)
+        self.assertIn("breaking_story.source_url if breaking_story.source_only", template)
+        self.assertIn('{% if story.source_only %}target="_blank" rel="noopener noreferrer"{% endif %}', template)
         self.assertIn("article.source_url", template)
         self.assertIn('id="latest-stories"', template)
         self.assertNotIn('id="refreshNews"', template)
@@ -2019,16 +2080,8 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
         short_story = world_pulse._normalise_story(dict(row), "en")
         self.assertFalse(short_story["ai_enriched"])
 
-        long_ar = (
-            "يوضح المصدر أن الشركة أعلنت عن تحديث تقني جديد لمنتجها. "
-            "وتشير المادة إلى التغيير المعلن والسياق المذكور وموعد التنفيذ عندما يكون متاحاً. "
-            "ولا يضيف هذا الملخص أرقاماً أو أسماء أو نتائج لم ترد في النص الأصلي. "
-        ) * 2
-        long_en = (
-            "The source says the company announced a new technology update. "
-            "The brief describes the reported change and the context provided in the source. "
-            "It does not add figures, names, dates, outcomes, or claims that the source did not report. "
-        ) * 2
+        long_ar = VALID_AR_BODY
+        long_en = VALID_EN_BODY
         complete_story = world_pulse._normalise_story(
             dict(row, content_ar=long_ar, content_en=long_en), "en"
         )
@@ -2041,7 +2094,9 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
             "source_url": "https://www.theverge.com/news/eligible-story",
             "title": "A substantive technology report",
             "summary": "A separate executive summary about the reported development.",
-            "content": ("The article provides source-supported details about the reported development. " * 4),
+            "content": VALID_EN_BODY,
+            "display_language": "en",
+            "original_language": "en",
             "published_at": published,
             "headline_only": False,
             "source_only": False,
@@ -2087,7 +2142,7 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
         )
         self.assertIn("article.headline_only", source)
         self.assertIn("article.source_only", source)
-        self.assertIn("(article.content|length < 180)", source)
+        self.assertIn("(article.content|length < 600)", source)
         self.assertIn('content="noindex,follow"', source)
 
     def test_content_audit_treats_google_news_url_as_wrapper_not_publisher(self):
@@ -2559,8 +2614,8 @@ class CataloguedImageMemoryCacheTests(unittest.TestCase):
                             with patch.object(world_pulse, "render_template", return_value="article recovered"):
                                 response = world_pulse.app.test_client().get(f"/article/{slug}?lang=en")
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_data(as_text=True), "article recovered")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers.get("Location"), source_url)
 
 
 class AdminImageWorkflowTests(unittest.TestCase):
@@ -2762,10 +2817,8 @@ class AdSenseConsentReadinessTests(unittest.TestCase):
                             f"/article/{requested_slug}?lang=en"
                         )
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_data(as_text=True), "article rendered")
-        self.assertEqual(render.call_args.kwargs["article"]["source_url"], source_url)
-        self.assertEqual(render.call_args.kwargs["related_stories"], [])
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers.get("Location"), source_url)
 
     def test_database_permalink_lookup_recovers_url_hash_alias_from_full_persistent_archive(self):
         import hashlib
