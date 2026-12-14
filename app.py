@@ -407,7 +407,6 @@ DIRECT_RSS_FEEDS = (
     {"category": "technology", "lang": "ar", "domain": "aitnews.com", "name": "AIT News", "url": "https://www.aitnews.com/index.php?feed"},
     {"category": "economy", "lang": "ar", "domain": "asharqbusiness.com", "name": "Asharq Business", "url": "https://asharqbusiness.com/rss.xml"},
     {"category": "politics", "lang": "ar", "domain": "skynewsarabia.com", "name": "Sky News Arabia", "url": "https://www.skynewsarabia.com/web/rss.xml"},
-    {"category": "politics", "lang": "ar", "domain": "alarabiya.net", "name": "Al Arabiya", "url": "https://www.alarabiya.net/feed/rss2/ar.xml"},
     {"category": "sports", "lang": "ar", "domain": "filgoal.com", "name": "FilGoal", "url": "https://www.filgoal.com/section/0/rss/%D9%85%D8%B5%D8%B1"},
 )
 
