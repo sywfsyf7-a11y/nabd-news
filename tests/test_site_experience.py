@@ -2209,7 +2209,7 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
         }])
         self.assertIn("independent editorial synthesis", prompt)
         self.assertIn("not a line-by-line paraphrase", prompt)
-        self.assertIn("140–220 words", prompt)
+        self.assertIn("50–100 words", prompt)
         self.assertIn("never pad it with generic background or invented context", prompt)
 
 
