@@ -105,7 +105,7 @@ NEWS_REFRESH_MINUTES = 5
 NEWS_RETRY_MINUTES = 5
 NEWS_DISCOVERY_REFRESH_MINUTES = max(15, min(120, int(os.getenv("NEWS_DISCOVERY_REFRESH_MINUTES", "15"))))
 MAX_PENDING_NEWS_CANDIDATES = max(24, min(160, int(os.getenv("MAX_PENDING_NEWS_CANDIDATES", "60"))))
-MAX_QUEUE_ADDITIONS_PER_DISCOVERY = 3
+MAX_QUEUE_ADDITIONS_PER_DISCOVERY = max(3, min(6, int(os.getenv("MAX_QUEUE_ADDITIONS_PER_DISCOVERY", "3"))))
 NEWS_AUTO_FETCH = os.getenv("NEWS_AUTO_FETCH", "true").lower() not in {"0", "false", "no"}
 NEWS_SCHEDULER_ENABLED = os.getenv("NEWS_SCHEDULER_ENABLED", "true").lower() not in {"0", "false", "no"}
 NEWS_SCHEDULER_POLL_SECONDS = max(15, min(120, int(os.getenv("NEWS_SCHEDULER_POLL_SECONDS", "30"))))
@@ -134,8 +134,8 @@ GEMINI_TIMEOUT_SECONDS = max(8, min(45, int(os.getenv("GEMINI_TIMEOUT_SECONDS", 
 # the chain immediately, so ordinary successful requests still consume one call only.
 MAX_GEMINI_API_CALLS_PER_REFRESH = max(1, min(6, int(os.getenv("MAX_GEMINI_API_CALLS_PER_REFRESH", "6"))))
 # Internal publishing-quality thresholds; these are editorial safeguards, not Google's word-count rules.
-MIN_EDITORIAL_BODY_CHARS = max(500, min(1400, int(os.getenv("MIN_EDITORIAL_BODY_CHARS", "600"))))
-MIN_EDITORIAL_BODY_WORDS = max(70, min(180, int(os.getenv("MIN_EDITORIAL_BODY_WORDS", "90"))))
+MIN_EDITORIAL_BODY_CHARS = max(240, min(900, int(os.getenv("MIN_EDITORIAL_BODY_CHARS", "320"))))
+MIN_EDITORIAL_BODY_WORDS = max(30, min(120, int(os.getenv("MIN_EDITORIAL_BODY_WORDS", "45"))))
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "syfsywf86@gmail.com").strip() or "syfsywf86@gmail.com"
 def _configured_gemini_api_keys(environ: Any | None = None) -> tuple[str, ...]:
     """Read the primary key, six numbered fallbacks and the legacy backup aliases."""
@@ -185,7 +185,7 @@ NEWS_REFRESH_WEBHOOK_TOKEN = os.getenv("NEWS_REFRESH_WEBHOOK_TOKEN", "").strip()
 MAX_ARTICLES_PER_REFRESH = 1
 MAX_ARTICLES_PER_CATEGORY = max(1, min(5, int(os.getenv("MAX_ARTICLES_PER_CATEGORY", "3"))))
 RSS_CANDIDATES_PER_CATEGORY = max(3, min(8, int(os.getenv("RSS_CANDIDATES_PER_CATEGORY", "6"))))
-MAX_RSS_CANDIDATES = max(32, min(96, MAX_ARTICLES_PER_REFRESH * 4))
+MAX_RSS_CANDIDATES = max(48, min(96, int(os.getenv("MAX_RSS_CANDIDATES", "64"))))
 RSS_ENTRIES_PER_FEED = max(24, min(60, int(os.getenv("RSS_ENTRIES_PER_FEED", "24"))))
 IMAGE_SEARCH_TIMEOUT_SECONDS = max(3, min(12, int(os.getenv("IMAGE_SEARCH_TIMEOUT_SECONDS", "5"))))
 # Give each provider a bounded parsing/relevance-scoring window after its HTTP timeout.
@@ -328,11 +328,11 @@ CATEGORY_SOURCE_DOMAINS = {
         "en": ["bbc.com", "reuters.com", "apnews.com", "politico.com", "theguardian.com"],
     },
     "economy": {
-        "ar": ["asharqbusiness.com", "cnbcarabia.com", "mubasher.info", "argaam.com"],
+        "ar": ["asharqbusiness.com", "cnbcarabia.com", "mubasher.info", "argaam.com", "aawsat.com"],
         "en": ["bloomberg.com", "ft.com", "wsj.com", "cnbc.com", "marketwatch.com"],
     },
     "technology": {
-        "ar": ["aitnews.com", "tech-wd.com", "arabhardware.net"],
+        "ar": ["aitnews.com", "tech-wd.com", "arabhardware.net", "aawsat.com"],
         "en": ["theverge.com", "techcrunch.com", "wired.com", "arstechnica.com"],
     },
     "gaming": {
@@ -340,20 +340,20 @@ CATEGORY_SOURCE_DOMAINS = {
         "en": ["ign.com", "gamespot.com", "polygon.com", "eurogamer.net", "kotaku.com"],
     },
     "sports": {
-        "ar": ["filgoal.com", "kooora.com", "beinsports.com", "yallakora.com"],
+        "ar": ["filgoal.com", "kooora.com", "beinsports.com", "yallakora.com", "aawsat.com"],
         "en": ["bbc.com", "espn.com", "skysports.com", "theathletic.com"],
     },
     "science": {
-        "ar": ["nationalgeographic.com", "aljazeera.net"],
+        "ar": ["nationalgeographic.com", "aljazeera.net", "aawsat.com"],
         # JPL is an official NASA sub-site, retained as an institutional NASA feed.
         "en": ["nasa.gov", "jpl.nasa.gov", "space.com", "livescience.com", "scientificamerican.com", "nature.com"],
     },
     "culture": {
-        "ar": ["alaraby.co.uk", "alarab.co.uk"],
+        "ar": ["alaraby.co.uk", "alarab.co.uk", "aawsat.com"],
         "en": ["lithub.com", "artsy.net", "theguardian.com", "newyorker.com"],
     },
     "world": {
-        "ar": ["bbc.com", "france24.com", "dw.com"],
+        "ar": ["bbc.com", "france24.com", "dw.com", "aawsat.com"],
         "en": ["bbc.com", "euronews.com", "apnews.com", "cnn.com"],
     },
 }
@@ -397,6 +397,17 @@ DIRECT_RSS_FEEDS = (
         "category": "science", "lang": "en", "domain": "jpl.nasa.gov",
         "name": "NASA Jet Propulsion Laboratory", "url": "https://www.jpl.nasa.gov/feeds/news/",
     },
+    # Publisher-documented Arabic RSS feeds; each category has its own feed and source key.
+    {"category": "world", "lang": "ar", "domain": "aawsat.com", "name": "Asharq Al-Awsat", "url": "https://aawsat.com/feed/arab-world"},
+    {"category": "economy", "lang": "ar", "domain": "aawsat.com", "name": "Asharq Al-Awsat", "url": "https://aawsat.com/feed/economy"},
+    {"category": "sports", "lang": "ar", "domain": "aawsat.com", "name": "Asharq Al-Awsat", "url": "https://aawsat.com/feed/sport"},
+    {"category": "culture", "lang": "ar", "domain": "aawsat.com", "name": "Asharq Al-Awsat", "url": "https://aawsat.com/feed/culture"},
+    {"category": "science", "lang": "ar", "domain": "aawsat.com", "name": "Asharq Al-Awsat", "url": "https://aawsat.com/feed/science"},
+    {"category": "technology", "lang": "ar", "domain": "aawsat.com", "name": "Asharq Al-Awsat", "url": "https://aawsat.com/feed/information-technology"},
+    {"category": "technology", "lang": "ar", "domain": "aitnews.com", "name": "AIT News", "url": "https://www.aitnews.com/index.php?feed"},
+    {"category": "economy", "lang": "ar", "domain": "asharqbusiness.com", "name": "Asharq Business", "url": "https://asharqbusiness.com/rss.xml"},
+    {"category": "politics", "lang": "ar", "domain": "skynewsarabia.com", "name": "Sky News Arabia", "url": "https://www.skynewsarabia.com/web/rss.xml"},
+    {"category": "sports", "lang": "ar", "domain": "filgoal.com", "name": "FilGoal", "url": "https://www.filgoal.com/section/0/rss/%D9%85%D8%B5%D8%B1"},
 )
 
 # Precompute publisher-to-category membership once. Building this mapping inside
@@ -5642,16 +5653,26 @@ def _collect_rss_articles() -> list[dict[str, Any]]:
     # Collect a wider candidate pool than the publish batch. The refresh job filters
     # already-stored canonical URLs first; otherwise the first page can be entirely
     # old stories and prevent newer entries further down the RSS results from being considered.
+    # Keep an independent candidate lane for each native language. Previously each
+    # category was sorted as one mixed list, so the globally newer English items could
+    # crowd Arabic stories out before they ever reached the persistent queue.
+    by_category_language: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for category in CATEGORY_NAMES:
+        for language in ("ar", "en"):
+            by_category_language[(category, language)] = sorted(
+                (item for item in cleaned[category] if str(item.get("original_language") or "").casefold() == language),
+                key=lambda item: item.get("published_at") or item.get("fetched_at") or datetime(1970, 1, 1, tzinfo=timezone.utc),
+                reverse=True,
+            )
     for round_index in range(RSS_CANDIDATES_PER_CATEGORY):
         for category in CATEGORY_NAMES:
-            candidates = cleaned[category]
-            if round_index < len(candidates):
-                selected.append(candidates[round_index])
-                if len(selected) >= MAX_RSS_CANDIDATES:
-                    selected.sort(key=lambda item: item.get("published_at") or item.get("fetched_at") or datetime(1970, 1, 1, tzinfo=timezone.utc), reverse=True)
-                    _log_rss_selection(selected, candidates_before_selection)
-                    return selected
-    selected.sort(key=lambda item: item.get("published_at") or item.get("fetched_at") or datetime(1970, 1, 1, tzinfo=timezone.utc), reverse=True)
+            for language in ("ar", "en"):
+                candidates = by_category_language[(category, language)]
+                if round_index < len(candidates):
+                    selected.append(candidates[round_index])
+                    if len(selected) >= MAX_RSS_CANDIDATES:
+                        _log_rss_selection(selected, candidates_before_selection)
+                        return selected
     _log_rss_selection(selected, candidates_before_selection)
     return selected
 
@@ -5923,7 +5944,7 @@ Strict editorial rules:
 - Write an independent editorial synthesis, not a line-by-line paraphrase and not a synonym swap. Add value through clear selection, explanation of the reported change, and organization of supported facts—not by adding unsupported outside context.
 - Do not reproduce a publisher's article, distinctive long phrases, quotes, or its original paragraph structure. No fabricated quotes, citations, or claims of independent verification.
 - If the source is restricted to headline-and-link-only mode, do not summarize its body or invent supporting details. If the available excerpt is too thin for a useful brief, keep the item as a source link rather than padding a thin on-site page.
-- For a normal-mode source with enough evidence, write a substantive original report of 2–4 short paragraphs, usually 140–220 words in each language. Organize the supported facts in a clear order and explain what changed, who is involved, and what the source says happens next only when those points are actually present in the excerpt. If the source does not support a report of that length, write a shorter accurate brief and never pad it with generic background or invented context.
+- For a normal-mode source with enough evidence, write an original report in 1–3 concise paragraphs, typically 50–100 words in each language when the excerpt supports that length. A compact 35–50 word brief is acceptable when it captures the supported facts clearly; never pad it with generic background or invented context, and do not pad it to meet a word count. If the source does not support even a useful brief, keep the item as a source link rather than inventing detail.
 - Write concise Arabic and English headlines, ideally no more than 70 characters in Arabic and 90 in English. Keep the title as a headline, not a sentence-length summary.
 - The executive summary must be distinct from the title, specific to the story, and limited to 1–2 sentences. Never copy the headline into the summary or merely restate it with minor wording changes.
 - The details section must add distinct, source-supported facts beyond the headline and summary where the excerpt permits. If only one verifiable fact is available, make that limitation clear instead of artificially expanding the article. The original publisher URL must remain visible as the source.
@@ -6993,9 +7014,23 @@ def _repair_legacy_source_links(limit: int = SOURCE_LINK_REPAIR_BATCH_SIZE) -> i
 
 def _select_news_publication_batch(
     queue_items: list[dict[str, Any]],
+    *,
+    last_published_language: str = "",
 ) -> tuple[list[dict[str, Any]], set[str]]:
-    """Select one new queued story plus one eligible archive repair when available."""
-    fresh_batch = [dict(item) for item in queue_items[:MAX_ARTICLES_PER_REFRESH]]
+    """Select one new queued story, alternating languages when both have candidates."""
+    fresh_batch: list[dict[str, Any]] = []
+    if queue_items:
+        last_language = str(last_published_language or "").casefold()
+        preferred_language = "en" if last_language == "ar" else "ar"
+        preferred_index = next(
+            (index for index, item in enumerate(queue_items)
+             if str(item.get("original_language") or "").casefold() == preferred_language),
+            None,
+        )
+        # Preserve FIFO within each language. Fall back to the oldest queued item only
+        # when the preferred language has no pending eligible candidate.
+        selected_index = preferred_index if preferred_index is not None else 0
+        fresh_batch = [dict(queue_items[selected_index])]
     selected_queue_keys = {
         key for key in (_canonical_story_url(item.get("source_url")) for item in fresh_batch) if key
     }
@@ -7153,7 +7188,19 @@ def _refresh_news_job() -> None:
         # is not counted as a new publication and is never selected from headline-only or
         # rights-restricted publishers. This keeps the permanent archive from starving
         # behind an always-nonempty new-story queue.
-        raw_articles, selected_queue_keys = _select_news_publication_batch(queue_items)
+        latest_published_row = max(
+            database_rows,
+            key=lambda row: (
+                _queue_datetime(row.get("published_at"))
+                or _queue_datetime(row.get("fetched_at"))
+                or datetime.min.replace(tzinfo=timezone.utc)
+            ),
+            default={},
+        )
+        last_published_language = str(latest_published_row.get("original_language") or "").casefold()
+        raw_articles, selected_queue_keys = _select_news_publication_batch(
+            queue_items, last_published_language=last_published_language
+        )
 
         logger.info(
             "News publishing tick: new_stories=%d editorial_retries=%d queue_remaining=%d discovery_due=%s",
@@ -7518,7 +7565,7 @@ def _editorial_body_is_substantive(value: Any, lang: str) -> bool:
     if len(tokens) < MIN_EDITORIAL_BODY_WORDS:
         return False
     # Reject repeated filler that reaches the length threshold without adding distinct detail.
-    return len(set(tokens)) >= max(30, MIN_EDITORIAL_BODY_WORDS // 2)
+    return len(set(tokens)) >= max(18, MIN_EDITORIAL_BODY_WORDS // 2)
 
 
 def _compact_display_title(value: Any, lang: str) -> str:

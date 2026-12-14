@@ -104,10 +104,14 @@ class RSSPublisherGroupTests(unittest.TestCase):
             else:
                 self.assertTrue(1 <= len(group) <= 4, (category, lang, group))
         # Each category/language pair gets two rotating groups and sometimes a priority
-        # group. Science-English also queries three official feeds in this same bounded pool.
+        # group. Publisher-documented direct RSS feeds are additional bounded tasks.
         for pair in expected_pairs - {("science", "en")}:
             count = sum(1 for c, l, _ in calls if (c, l) == pair)
-            self.assertTrue(2 <= count <= 3, (pair, count))
+            direct_count = sum(
+                1 for source in world_pulse.DIRECT_RSS_FEEDS
+                if (source["category"], source["lang"]) == pair
+            )
+            self.assertTrue(2 + direct_count <= count <= 3 + direct_count, (pair, count, direct_count))
         science_en_groups = [group for c, l, group in calls if (c, l) == ("science", "en")]
         direct_feeds = [group for group in science_en_groups if group[0] == world_pulse.DIRECT_RSS_SENTINEL]
         self.assertEqual(len(direct_feeds), 2)
@@ -173,6 +177,81 @@ class RSSPublisherGroupTests(unittest.TestCase):
         self.assertEqual(second, ("science", "en", []))
         direct_request.assert_called_once()
         self.assertEqual(fallback.call_count, 2)
+
+
+    def test_candidate_pool_preserves_independent_arabic_and_english_lanes(self):
+        now = datetime.now(timezone.utc)
+        categories = {"politics": {}, "economy": {}}
+        sources = {
+            "politics": {"ar": ["alarabiya.net"], "en": ["politico.com"]},
+            "economy": {"ar": ["cnbcarabia.com"], "en": ["bloomberg.com"]},
+        }
+
+        def fake_parse(category, lang, source_group=None):
+            domain = source_group[0]
+            stories = []
+            for index in range(2):
+                title = (
+                    f"عنوان عربي حول {category} وتطور جديد رقم {index}"
+                    if lang == "ar"
+                    else f"Distinct English {category} report about a new development {index}"
+                )
+                stories.append({
+                    "source_url": f"https://{domain}/story-{lang}-{category}-{index}",
+                    "source_domain": domain,
+                    "source_name": domain,
+                    "original_title": title,
+                    "original_summary": (
+                        "مقتطف عربي يشرح المعلومات المتاحة في التقرير."
+                        if lang == "ar"
+                        else "A publisher excerpt describing the available report details."
+                    ),
+                    "original_language": lang,
+                    "published_at": now - timedelta(minutes=index),
+                })
+            return category, lang, stories
+
+        with (
+            patch.object(world_pulse, "CATEGORY_NAMES", categories),
+            patch.object(world_pulse, "CATEGORY_SOURCE_DOMAINS", sources),
+            patch.object(world_pulse, "PRIORITY_SOURCE_DOMAINS", {}),
+            patch.object(world_pulse, "DIRECT_RSS_FEEDS", ()),
+            patch.object(world_pulse, "RSS_CANDIDATES_PER_CATEGORY", 2),
+            patch.object(world_pulse, "MAX_RSS_CANDIDATES", 4),
+            patch.object(world_pulse, "_prime_source_control_cache"),
+            patch.object(world_pulse, "_control_enabled", return_value=True),
+            patch.object(world_pulse, "_domain_needs_license", return_value=False),
+            patch.object(world_pulse, "_is_headline_only_domain", return_value=False),
+            patch.object(world_pulse, "_parse_feed_task", side_effect=fake_parse),
+            patch.object(world_pulse, "_classify_story", side_effect=lambda title, summary, fallback, source_domain="": fallback),
+        ):
+            result = world_pulse._collect_rss_articles()
+
+        self.assertEqual(
+            [(story["category"], story["original_language"]) for story in result],
+            [("politics", "ar"), ("politics", "en"), ("economy", "ar"), ("economy", "en")],
+        )
+
+
+    def test_publishing_queue_alternates_language_and_preserves_fifo_per_language(self):
+        queue = [
+            {"source_url": "https://example.com/en-first", "original_language": "en"},
+            {"source_url": "https://example.com/ar-first", "original_language": "ar"},
+            {"source_url": "https://example.com/en-second", "original_language": "en"},
+            {"source_url": "https://example.com/ar-second", "original_language": "ar"},
+        ]
+        with patch.object(world_pulse, "_db_fetch_articles_needing_editorial", return_value=[]):
+            next_ar, ar_keys = world_pulse._select_news_publication_batch(
+                queue, last_published_language="en"
+            )
+            next_en, en_keys = world_pulse._select_news_publication_batch(
+                queue, last_published_language="ar"
+            )
+
+        self.assertEqual(next_ar[0]["source_url"], "https://example.com/ar-first")
+        self.assertEqual(next_en[0]["source_url"], "https://example.com/en-first")
+        self.assertEqual(ar_keys, {world_pulse._canonical_story_url("https://example.com/ar-first")})
+        self.assertEqual(en_keys, {world_pulse._canonical_story_url("https://example.com/en-first")})
 
 
 class RSSDeadlineSeparationTests(unittest.TestCase):

@@ -193,11 +193,11 @@ class SiteExperienceTests(unittest.TestCase):
                 "en": {"bbc.com", "reuters.com", "apnews.com", "politico.com", "theguardian.com"},
             },
             "economy": {
-                "ar": {"asharqbusiness.com", "cnbcarabia.com", "mubasher.info", "argaam.com"},
+                "ar": {"asharqbusiness.com", "cnbcarabia.com", "mubasher.info", "argaam.com", "aawsat.com"},
                 "en": {"bloomberg.com", "ft.com", "wsj.com", "cnbc.com", "marketwatch.com"},
             },
             "technology": {
-                "ar": {"aitnews.com", "tech-wd.com", "arabhardware.net"},
+                "ar": {"aitnews.com", "tech-wd.com", "arabhardware.net", "aawsat.com"},
                 "en": {"theverge.com", "techcrunch.com", "wired.com", "arstechnica.com"},
             },
             "gaming": {
@@ -205,19 +205,19 @@ class SiteExperienceTests(unittest.TestCase):
                 "en": {"ign.com", "gamespot.com", "polygon.com", "eurogamer.net", "kotaku.com"},
             },
             "sports": {
-                "ar": {"filgoal.com", "kooora.com", "beinsports.com", "yallakora.com"},
+                "ar": {"filgoal.com", "kooora.com", "beinsports.com", "yallakora.com", "aawsat.com"},
                 "en": {"bbc.com", "espn.com", "skysports.com", "theathletic.com"},
             },
             "science": {
-                "ar": {"nationalgeographic.com", "aljazeera.net"},
+                "ar": {"nationalgeographic.com", "aljazeera.net", "aawsat.com"},
                 "en": {"nasa.gov", "jpl.nasa.gov", "space.com", "livescience.com", "scientificamerican.com", "nature.com"},
             },
             "culture": {
-                "ar": {"alaraby.co.uk", "alarab.co.uk"},
+                "ar": {"alaraby.co.uk", "alarab.co.uk", "aawsat.com"},
                 "en": {"lithub.com", "artsy.net", "theguardian.com", "newyorker.com"},
             },
             "world": {
-                "ar": {"bbc.com", "france24.com", "dw.com"},
+                "ar": {"bbc.com", "france24.com", "dw.com", "aawsat.com"},
                 "en": {"bbc.com", "euronews.com", "apnews.com", "cnn.com"},
             },
         }
@@ -2142,7 +2142,7 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
         )
         self.assertIn("article.headline_only", source)
         self.assertIn("article.source_only", source)
-        self.assertIn("(article.content|length < 600)", source)
+        self.assertIn("(article.content|length < 320 or article.content.split()|length < 45)", source)
         self.assertIn('content="noindex,follow"', source)
 
     def test_content_audit_treats_google_news_url_as_wrapper_not_publisher(self):
@@ -2209,7 +2209,7 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
         }])
         self.assertIn("independent editorial synthesis", prompt)
         self.assertIn("not a line-by-line paraphrase", prompt)
-        self.assertIn("140–220 words", prompt)
+        self.assertIn("50–100 words", prompt)
         self.assertIn("never pad it with generic background or invented context", prompt)
 
 

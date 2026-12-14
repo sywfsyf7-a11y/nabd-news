@@ -672,7 +672,7 @@ class SourcePolicyTests(unittest.TestCase):
     def test_curated_publisher_catalog_is_bounded_and_language_scoped(self):
         catalog = world_pulse.CATEGORY_SOURCE_DOMAINS
         entry_count = sum(len(domains) for langs in catalog.values() for domains in langs.values())
-        self.assertEqual(entry_count, 64)
+        self.assertEqual(entry_count, 70)
         self.assertIn("reuters.com", catalog["politics"]["en"])
         self.assertIn("spa.gov.sa", catalog["politics"]["ar"])
         self.assertIn("nasa.gov", catalog["science"]["en"])
@@ -701,7 +701,7 @@ class SourcePolicyTests(unittest.TestCase):
         self.assertIn("not a line-by-line paraphrase and not a synonym swap", prompt)
         self.assertIn("rather than padding a thin on-site page", prompt)
         self.assertIn("headline and RSS excerpt", prompt)
-        self.assertIn("usually 140–220 words", prompt)
+        self.assertIn("typically 50–100 words", prompt)
         self.assertIn("never pad it with generic background", prompt)
 
     def test_library_of_congress_image_search_accepts_only_item_level_open_rights(self):
