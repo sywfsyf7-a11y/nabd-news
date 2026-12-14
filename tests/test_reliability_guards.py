@@ -209,9 +209,9 @@ class PersistentArchiveStabilityTests(unittest.TestCase):
             "original_language": "en",
             "title_en": "An archived story",
             "title_ar": "",
-            "summary_en": "A saved story summary.",
+            "summary_en": "The saved story summary describes the reported event and its source-supported context.",
             "summary_ar": "",
-            "content_en": "The saved story details.",
+            "content_en": VALID_EN_BODY,
             "content_ar": "",
         }
         with patch.object(world_pulse, "_ensure_background_scheduler"):
