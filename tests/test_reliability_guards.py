@@ -7,6 +7,10 @@ from unittest.mock import MagicMock, patch
 import app as world_pulse
 
 
+VALID_AR_BODY = "توضح المادة المنشورة أن التطور المعلن يرتبط بخطوة محددة يعمل عليها الفريق المعني، وتشرح المعلومات المتاحة الهدف المباشر من هذه الخطوة وما الذي سيجري في المرحلة التالية. ويعرض التقرير الوقائع التي ذكرها الناشر، ويفصل بين ما تم تأكيده وما لا يزال قيد الدراسة، من دون إضافة تواريخ أو أرقام أو تصريحات لم يوردها المصدر. كما يبيّن السياق الذي قدمته الجهة المعنية، والجهات المذكورة في الخبر، وطبيعة الإجراءات التي جرى الإعلان عنها. وتشير المادة إلى أن تفاصيل إضافية قد تصدر بعد استكمال المراجعة المحددة، لكنها لا تقدم موعداً نهائياً أو نتيجة لم تعلن بعد. لذلك يقتصر هذا العرض على المعلومات الواردة في النص الأصلي، ويوضح حدود ما تسمح به البيانات المتاحة للقارئ، ويشرح النقاط المؤكدة بصورة مرتبة ومباشرة دون أن ينسب إلى المصدر معلومات لم يذكرها."
+VALID_EN_BODY = "According to the source, the agency described the new mission and the work planned for its next phase. The report says the spacecraft will map the asteroid's surface and measure its composition before the team selects a sequence of closer observations. Engineers are preparing the instruments, while the mission team expects to publish additional milestones after the next review. The source distinguishes the confirmed plan from steps that remain under study, and it does not provide a launch date or a final operating schedule. The announcement also identifies the scientific questions the mission is intended to address and explains which measurements will be gathered during the planned observations. Officials say the project will proceed through its stated review process, with further details to be released when the agency confirms them. The report provides no additional numerical estimate or final outcome, so those details remain open."
+
+
 class StructuredEditorialResponseTests(unittest.TestCase):
     def test_parses_fenced_structured_json(self):
         value = {"stories": [{"index": 0, "title_en": "Headline"}]}
@@ -57,8 +61,8 @@ class StructuredEditorialResponseTests(unittest.TestCase):
             "title_en": "A clear English headline",
             "summary_ar": "هذا ملخص عربي مستقل يتضمن تفاصيل تدعمها المادة الأصلية.",
             "summary_en": "This is a distinct English summary grounded in the original source material.",
-            "content_ar": "تتضمن المادة تفاصيل موجزة إضافية تدعمها المعلومات المتاحة من المصدر الأصلي.",
-            "content_en": "The source provides additional concise details that support this brief and avoid adding unsupported claims.",
+            "content_ar": VALID_AR_BODY,
+            "content_en": VALID_EN_BODY",
         }
         fake_client = MagicMock()
         fake_client.models.generate_content.side_effect = [
@@ -117,8 +121,8 @@ class StructuredEditorialResponseTests(unittest.TestCase):
             "title_en": "A clear English headline",
             "summary_ar": "هذا ملخص عربي مستقل يتضمن تفاصيل تدعمها المادة الأصلية.",
             "summary_en": "This is a distinct English summary grounded in the original source material.",
-            "content_ar": "تتضمن المادة تفاصيل موجزة إضافية تدعمها المعلومات المتاحة من المصدر الأصلي.",
-            "content_en": "The source provides additional concise details that support this brief and avoid adding unsupported claims.",
+            "content_ar": VALID_AR_BODY,
+            "content_en": VALID_EN_BODY",
         }
 
         class AuthenticationError(Exception):
