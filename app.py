@@ -3110,7 +3110,7 @@ def _image_tokens(value: str) -> set[str]:
 
 # Reject borderline matches for photos presented as documenting the specific story.
 # A separate, lower threshold is allowed only for explicitly labelled category art.
-MIN_IMAGE_RELEVANCE_SCORE = 0.35
+MIN_IMAGE_RELEVANCE_SCORE = 0.40
 MIN_CATEGORY_IMAGE_RELEVANCE_SCORE = 0.26
 
 
@@ -6349,8 +6349,8 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
         )
 
     result: dict[int, dict[str, str]] = {}
-    # Two stories per request reduce schema pressure while keeping API use bounded.
-    batch_size = 2
+    # Keep six stories per call to fit the existing bounded model failover budget.
+    batch_size = 6
     api_calls_used = 0
     preferred_api_key = api_keys[0]
 
