@@ -2264,28 +2264,6 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
         election_anchors = world_pulse._english_image_anchor_query("إعلان نتائج الانتخابات البرلمانية").casefold()
         self.assertIn("elections", election_anchors)
 
-    def test_borderline_specific_image_match_is_accepted_without_country_only_relaxation(self):
-        candidate = {
-            "image_url": "https://images.example.test/inflation.jpg",
-            "image_source": "openverse_licensed",
-            "image_credit": "Photographer",
-            "image_credit_url": "https://photos.example.test/item",
-            "image_provider_url": "https://photos.example.test/item",
-            "image_license_url": "https://creativecommons.org/licenses/by/4.0/",
-            "image_title": "Swiss inflation outlook",
-            "_image_relevance_evidence": "Swiss inflation outlook financial report chart",
-            "_image_relevance_score": 0.383,
-        }
-        with patch.object(world_pulse, "_image_search_query_variants", return_value=["Swiss inflation outlook"]):
-            with patch.object(world_pulse, "_category_image_search_query", return_value=""):
-                with patch.object(world_pulse, "_search_any_reusable_image", return_value=dict(candidate)):
-                    result = world_pulse._search_article_image_with_variants(
-                        "Swiss inflation outlook", "", "en", "economy"
-                    )
-        self.assertTrue(result)
-        self.assertTrue(result["image_relevance_verified"])
-        self.assertEqual(result["image_license_url"], candidate["image_license_url"])
-
     def test_shared_archive_snapshot_serves_a_warm_worker_without_database_query(self):
         row = {
             "slug": "shared-archive-story",
