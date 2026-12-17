@@ -2214,6 +2214,56 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
 
 
 
+    def test_rss_excerpt_uses_the_richest_content_and_detail_fields(self):
+        excerpt = world_pulse._rss_excerpt_from_entry({
+            "summary": "موجز قصير عن القرار.",
+            "description_detail": {"value": "<p>تفاصيل موسعة حول القرار تشمل الخطوات المعلنة والجهات المعنية والآثار المتوقعة وفق النص المنشور.</p>"},
+            "content": [{"value": "<p>تفاصيل إضافية عن القرار والمرحلة التالية التي أعلنتها الجهة المعنية.</p>"}],
+        })
+        self.assertIn("تفاصيل موسعة", excerpt)
+        self.assertNotIn("<p>", excerpt)
+        self.assertGreater(len(excerpt), len("موجز قصير عن القرار."))
+
+    def test_editorial_parser_prefers_sdk_structured_payload(self):
+        response = MagicMock()
+        response.parsed = {
+            "stories": [{
+                "index": 0,
+                "title_ar": "عنوان الخبر",
+                "summary_ar": "يعرض التقرير تفاصيل التطور المعلن والجهات المعنية والخطوات التالية الواردة في النص.",
+                "content_ar": VALID_AR_BODY,
+            }]
+        }
+        response.text = ""
+        stories = world_pulse._parse_editorial_response(response)
+        self.assertEqual(len(stories), 1)
+        self.assertEqual(stories[0]["title_ar"], "عنوان الخبر")
+
+    def test_native_language_editorial_can_pass_without_optional_translation(self):
+        story = {
+            "index": 0,
+            "title_ar": "تطور جديد في المشروع",
+            "summary_ar": "يعرض التقرير تفاصيل التطور المعلن والجهات المعنية والخطوات التالية الواردة في النص.",
+            "content_ar": VALID_AR_BODY,
+        }
+        self.assertTrue(world_pulse._editorial_batch_response_complete(
+            [story], 0, 1, raw_articles=[{"original_language": "ar", "original_title": "تطور جديد في المشروع"}]
+        ))
+        story["content_ar"] = "تفاصيل قصيرة لا تكفي لصياغة تقرير خبري مستقل."
+        self.assertFalse(world_pulse._editorial_batch_response_complete(
+            [story], 0, 1, raw_articles=[{"original_language": "ar", "original_title": "تطور جديد في المشروع"}]
+        ))
+
+    def test_arabic_news_topics_are_translated_into_specific_image_search_anchors(self):
+        anchors = world_pulse._english_image_anchor_query(
+            "تراجع التضخم في الأسواق بعد قرار البنك المركزي بشأن أسعار الفائدة"
+        ).casefold()
+        self.assertIn("inflation", anchors)
+        self.assertIn("markets", anchors)
+        self.assertTrue("central bank" in anchors or "interest rates" in anchors)
+        election_anchors = world_pulse._english_image_anchor_query("إعلان نتائج الانتخابات البرلمانية").casefold()
+        self.assertIn("elections", election_anchors)
+
     def test_shared_archive_snapshot_serves_a_warm_worker_without_database_query(self):
         row = {
             "slug": "shared-archive-story",
