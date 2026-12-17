@@ -6169,7 +6169,7 @@ def _parse_editorial_response_text(response_text: Any) -> list[dict[str, Any]]:
         parsed: Any = response_text
     else:
         text = str(response_text or "").strip()
-        text = re.sub(r"(?is)^\\s*```(?:json)?\\s*|\\s*```$", "", text).strip()
+        text = re.sub(r"(?is)^\s*```(?:json)?\s*|\s*```$", "", text).strip()
         if not text:
             raise _InvalidEditorialResponse("empty Gemini response")
         parsed = None
@@ -6188,7 +6188,7 @@ def _parse_editorial_response_text(response_text: Any) -> list[dict[str, Any]]:
                     if in_string:
                         if escaped:
                             escaped = False
-                        elif current == "\\\\":
+                        elif current == "\\":
                             escaped = True
                         elif current == '"':
                             in_string = False
