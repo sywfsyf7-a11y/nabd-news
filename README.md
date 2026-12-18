@@ -140,3 +140,17 @@ Photo discovery combines the most distinctive terms from a story headline with k
 Google News RSS requests use compact topic queries with a seven-day freshness filter. Results are still filtered against the site's enabled publisher/category/language allowlist after retrieval; no article from an unapproved domain is published. Avoiding a very large per-query `site:domain OR site:domain...` expression keeps individual category feeds shorter and more resilient.
 
 The read-only archive audit checks source URL/domain consistency, language and category assignment, body/summary duplication, missing and stale images, item-level image licences, cached image blobs, and legacy placeholders; it reruns every 30 minutes to track repair progress. Image and source-link repairs run in bounded batches; old-image revalidation is scheduled during the less frequent discovery cycle rather than competing with every page request. The production workflow verifies the exact deployed commit, the health endpoint, both language homepages, database connectivity, sampled article/image routes, and a light four-worker HTTP load test that records p50/p95 latency and response sizes.
+
+
+## Optional independent editorial fallback (Groq)
+
+Gemini remains the primary editor. To keep bilingual editorial enrichment available during Gemini quota or model-response failures, the application can optionally use Groq's OpenAI-compatible API as a secondary provider.
+
+- Set `GROQ_API_KEY` in the Render service environment.
+- Default model: `openai/gpt-oss-120b` (override with `GROQ_MODEL`).
+- The fallback is only called after Gemini cannot return a valid, source-language-complete story.
+- A shared Supabase runtime-state gate limits fallback requests to one every 15 minutes by default, which keeps the optional free-tier request budget bounded.
+- Groq responses use strict JSON Schema output and pass the same native-language, substantive-body and source-evidence checks as Gemini.
+- If the key is absent or the provider is unavailable, the newsroom continues to retain the original publisher headline and link rather than inventing article details.
+
+Create a key from [Groq Console](https://console.groq.com/keys) and add it as a secret environment variable in Render. Free-tier quotas and model availability can change; review the current [Groq rate limits](https://console.groq.com/docs/rate-limits) before relying on it for production volume.
