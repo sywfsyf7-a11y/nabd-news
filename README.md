@@ -142,15 +142,11 @@ Google News RSS requests use compact topic queries with a seven-day freshness fi
 The read-only archive audit checks source URL/domain consistency, language and category assignment, body/summary duplication, missing and stale images, item-level image licences, cached image blobs, and legacy placeholders; it reruns every 30 minutes to track repair progress. Image and source-link repairs run in bounded batches; old-image revalidation is scheduled during the less frequent discovery cycle rather than competing with every page request. The production workflow verifies the exact deployed commit, the health endpoint, both language homepages, database connectivity, sampled article/image routes, and a light four-worker HTTP load test that records p50/p95 latency and response sizes.
 
 
-## Optional independent editorial fallback (Groq)
+## Editorial enrichment provider
 
-Gemini remains the primary editor. To keep bilingual editorial enrichment available during Gemini quota or model-response failures, the application can optionally use Groq's OpenAI-compatible API as a secondary provider.
+Editorial enrichment uses the configured Gemini API credentials only. The application reads `GEMINI_API_KEY`, `GEMINI_API_KEY_1` through `GEMINI_API_KEY_6`, and supported legacy aliases, then rotates through available credentials and configured Gemini models within a bounded per-refresh request budget.
 
-- Set `GROQ_API_KEY` in the Render service environment.
-- Default model: `openai/gpt-oss-120b` (override with `GROQ_MODEL`).
-- The fallback is only called after Gemini cannot return a valid, source-language-complete story.
-- A shared Supabase runtime-state gate limits fallback requests to one every 15 minutes by default, which keeps the optional free-tier request budget bounded.
-- Groq responses use strict JSON Schema output and pass the same native-language, substantive-body and source-evidence checks as Gemini.
-- If the key is absent or the provider is unavailable, the newsroom continues to retain the original publisher headline and link rather than inventing article details.
-
-Create a key from [Groq Console](https://console.groq.com/keys) and add it as a secret environment variable in Render. Free-tier quotas and model availability can change; review the current [Groq rate limits](https://console.groq.com/docs/rate-limits) before relying on it for production volume.
+- Add Gemini API keys as secret environment variables in Render; never paste keys into source control or chat.
+- Multiple keys from the same Google Cloud project share that project's quota and do not multiply its rate limits. Keys from separate projects may have separate quotas, subject to Google's current limits.
+- When Gemini models/credentials are unavailable or return invalid editorial output, the newsroom retains the original source headline and link rather than inventing article details.
+- No Groq key or Groq account is required or used by the editorial publishing path.
