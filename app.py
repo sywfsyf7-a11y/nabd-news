@@ -6704,6 +6704,7 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                                 "Gemini model returned unusable structured JSON (model=%s); trying another model if budget permits",
                                 active_model,
                             )
+                            break
                         elif is_rate_limited:
                             _persist_shared_gemini_cooldown(
                                 "rate_limited_429",
