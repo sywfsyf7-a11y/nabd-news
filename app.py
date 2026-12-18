@@ -6795,10 +6795,8 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
             authentication_error = _is_gemini_auth_error(exc)
             cooldown_until = None
             if rate_limited:
-                _GEMINI_RATE_LIMIT_UNTIL = max(
-                    _GEMINI_RATE_LIMIT_UNTIL,
-                    time.monotonic() + GEMINI_429_COOLDOWN_MINUTES * 60,
-                )
+                # Each credential already received its own persisted 429 cooldown above.
+                # Do not apply a global in-memory breaker that would also block image work.
                 cooldown_until = (datetime.now(timezone.utc) + timedelta(minutes=GEMINI_429_COOLDOWN_MINUTES)).isoformat()
             elif transient_server_error:
                 _GEMINI_TRANSIENT_ERROR_UNTIL = max(
@@ -6830,17 +6828,21 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                     "at": datetime.now(timezone.utc).isoformat(),
                     "cooldown_until": cooldown_until if (rate_limited or transient_server_error or authentication_error) else _LAST_GEMINI_ERROR.get("cooldown_until"),
                 })
-            if rate_limited or transient_server_error:
-                cooldown_minutes = GEMINI_429_COOLDOWN_MINUTES if rate_limited else GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES
-                reason = "429 quota/rate limit" if rate_limited else "temporary 5xx server error"
-                failed_reason = "rate_limited_429" if rate_limited else "transient_server_error"
-                _persist_shared_gemini_cooldown(failed_reason, state_key=f"gemini_cooldown:{active_model}")
+            if rate_limited:
                 logger.warning(
-                    "Gemini request circuit breaker enabled for %d minutes after %s; shared cooldown saved for all workers; source-language news and image search will continue",
-                    cooldown_minutes, reason,
+                    "Gemini editorial credentials exhausted their available quota for this refresh; per-account cooldowns are saved and source-language publishing will continue"
                 )
-                # A rate limit or upstream outage should stop this refresh after the
-                # bounded model failover chain, not consume calls on later story batches.
+                # Every attempted credential has its own persisted cooldown. Do not
+                # write a model-wide 429 cooldown that blocks independent accounts later.
+                break
+            elif transient_server_error:
+                _persist_shared_gemini_cooldown(
+                    "transient_server_error", state_key=f"gemini_cooldown:{active_model}"
+                )
+                logger.warning(
+                    "Gemini model circuit breaker enabled for %d minutes after a temporary 5xx error; source-language news and image search will continue",
+                    GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES,
+                )
                 break
             elif authentication_error:
                 _persist_shared_gemini_cooldown(
