@@ -1119,6 +1119,13 @@ class SiteExperienceTests(unittest.TestCase):
         self.assertGreater(remaining, 0)
         self.assertTrue(connection.closed)
 
+    def test_gemini_bad_request_errors_are_classified_for_model_failover(self):
+        class BadRequest(Exception):
+            code = 400
+
+        self.assertTrue(world_pulse._is_gemini_bad_request_error(BadRequest("invalid request")))
+        self.assertFalse(world_pulse._is_gemini_bad_request_error(Exception("temporary network issue")))
+
     def test_gemini_quota_cooldowns_are_isolated_per_account_without_exposing_keys(self):
         first_key = "secret-account-one"
         second_key = "secret-account-two"
