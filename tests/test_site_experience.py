@@ -1,4 +1,5 @@
 """Regression tests for fast article navigation and distinct editorial fields."""
+import json
 import unittest
 import os
 import tempfile
