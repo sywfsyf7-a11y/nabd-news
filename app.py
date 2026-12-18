@@ -6049,6 +6049,19 @@ def _is_gemini_transient_server_error(exc: Exception) -> bool:
         ))
     )
 
+
+def _is_gemini_bad_request_error(exc: Exception) -> bool:
+    """Identify model/request-level 400 errors so another configured model can be tried."""
+    detail = str(exc or "").casefold()
+    status = getattr(exc, "status_code", None)
+    code = getattr(exc, "code", None)
+    try:
+        numeric_status = int(status or code or 0)
+    except (TypeError, ValueError):
+        numeric_status = 0
+    return numeric_status == 400 or "400 bad request" in detail or "invalid_argument" in detail
+
+
 def _is_gemini_auth_error(exc: Exception) -> bool:
     """Recognize authentication/permission failures without exposing credential data."""
     detail = str(exc or "").casefold()
@@ -6691,18 +6704,20 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
 
                         is_rate_limited = _is_gemini_rate_limit_error(model_exc)
                         is_transient = _is_gemini_transient_server_error(model_exc)
+                        is_bad_request = _is_gemini_bad_request_error(model_exc)
                         is_invalid_response = isinstance(model_exc, _InvalidEditorialResponse)
-                        if not (is_rate_limited or is_transient or is_invalid_response):
+                        if not (is_rate_limited or is_transient or is_invalid_response or is_bad_request):
                             raise
                         last_model_error = model_exc
-                        if is_invalid_response:
+                        if is_invalid_response or is_bad_request:
                             _persist_shared_gemini_cooldown(
                                 "invalid_response",
                                 state_key=f"gemini_cooldown:{active_model}",
                             )
                             logger.warning(
-                                "Gemini model returned unusable structured JSON (model=%s); trying another model if budget permits",
+                                "Gemini model rejected editorial request (model=%s error=%s); trying another configured model if budget permits",
                                 active_model,
+                                "400" if is_bad_request else "invalid_structured_response",
                             )
                             break
                         elif is_rate_limited:
