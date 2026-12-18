@@ -6539,7 +6539,7 @@ def _groq_editorial_fallback(
 
 
 def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, str]]:
-    global _GEMINI_RATE_LIMIT_UNTIL, _GEMINI_TRANSIENT_ERROR_UNTIL
+    global _GEMINI_TRANSIENT_ERROR_UNTIL
     api_keys = tuple(dict.fromkeys(value for value in (*GEMINI_API_KEYS, GEMINI_API_KEY) if value))
     if not raw_articles:
         return {}
