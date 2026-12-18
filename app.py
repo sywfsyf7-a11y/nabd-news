@@ -6499,8 +6499,17 @@ def _groq_editorial_fallback(
 def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, str]]:
     global _GEMINI_RATE_LIMIT_UNTIL, _GEMINI_TRANSIENT_ERROR_UNTIL
     api_keys = tuple(dict.fromkeys(value for value in (*GEMINI_API_KEYS, GEMINI_API_KEY) if value))
-    if not raw_articles or not api_keys or genai is None or types is None:
+    if not raw_articles:
         return {}
+    if not api_keys or genai is None or types is None:
+        fallback_result: dict[int, dict[str, str]] = {}
+        for fallback_start in range(0, len(raw_articles), 6):
+            fallback_result.update(
+                _groq_editorial_fallback(
+                    raw_articles, fallback_start, min(fallback_start + 6, len(raw_articles))
+                )
+            )
+        return fallback_result
     primary_model = GEMINI_MODEL
     # Keep the model failover order bounded and independent of credential rotation.
     configured_models = list(dict.fromkeys(
