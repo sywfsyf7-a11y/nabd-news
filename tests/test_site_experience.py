@@ -2254,6 +2254,81 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
             [story], 0, 1, raw_articles=[{"original_language": "ar", "original_title": "تطور جديد في المشروع"}]
         ))
 
+    def test_gemini_schema_requires_all_fields_and_prompt_does_not_duplicate_schema(self):
+        story_schema = world_pulse.EDITORIAL_RESPONSE_SCHEMA["properties"]["stories"]["items"]
+        self.assertEqual(
+            set(story_schema["required"]),
+            {"index", "title_ar", "title_en", "summary_ar", "summary_en", "content_ar", "content_en"},
+        )
+        self.assertFalse(story_schema["additionalProperties"])
+        prompt = world_pulse._build_editorial_prompt([{
+            "index": 0,
+            "headline": "عنوان",
+            "rss_excerpt": "مقتطف",
+            "source_language": "ar",
+        }])
+        self.assertNotIn("Return valid JSON only", prompt)
+        self.assertIn("API's structured-output schema", prompt)
+
+    def test_editorial_payload_conversion_handles_nested_sdk_objects(self):
+        nested = MagicMock()
+        nested.model_dump.return_value = {"title_ar": "عنوان", "content_ar": "تفاصيل"}
+        converted = world_pulse._editorial_payload_to_plain({"stories": [nested]})
+        self.assertEqual(converted, {"stories": [{"title_ar": "عنوان", "content_ar": "تفاصيل"}]})
+
+    def test_groq_fallback_returns_valid_native_language_story(self):
+        story = {
+            "index": 0,
+            "title_ar": "تطور جديد في المشروع",
+            "title_en": "",
+            "summary_ar": "يعرض التقرير تفاصيل التطور المعلن والجهات المعنية والخطوات التالية الواردة في النص.",
+            "summary_en": "",
+            "content_ar": VALID_AR_BODY,
+            "content_en": "",
+        }
+        payload = {"choices": [{"message": {"content": json.dumps({"stories": [story]}, ensure_ascii=False)}}]}
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+        article = {
+            "category": "technology",
+            "source_name": "ناشر تجريبي",
+            "source_url": "https://example.test/story",
+            "original_title": "تطور جديد في المشروع",
+            "original_summary": "مقتطف عربي كافٍ يدعم صياغة التقرير.",
+            "original_language": "ar",
+        }
+        with (
+            patch.object(world_pulse, "GROQ_API_KEY", "test-groq-key"),
+            patch.object(world_pulse, "_reserve_groq_fallback_slot", return_value=True),
+            patch.object(world_pulse, "urlopen", return_value=FakeResponse()) as open_url,
+        ):
+            result = world_pulse._groq_editorial_fallback([article], 0, 1)
+
+        self.assertIn(0, result)
+        self.assertEqual(result[0]["title_ar"], story["title_ar"])
+        self.assertEqual(result[0]["title_en"], "")
+        request = open_url.call_args.args[0]
+        request_body = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(request_body["model"], world_pulse.GROQ_MODEL)
+        self.assertTrue(request_body["response_format"]["json_schema"]["strict"])
+
+    def test_groq_fallback_is_disabled_without_a_key(self):
+        with (
+            patch.object(world_pulse, "GROQ_API_KEY", ""),
+            patch.object(world_pulse, "_reserve_groq_fallback_slot") as reserve,
+        ):
+            self.assertEqual(world_pulse._groq_editorial_fallback([], 0, 0), {})
+        reserve.assert_not_called()
+
     def test_arabic_news_topics_are_translated_into_specific_image_search_anchors(self):
         anchors = world_pulse._english_image_anchor_query(
             "تراجع التضخم في الأسواق بعد قرار البنك المركزي بشأن أسعار الفائدة"
