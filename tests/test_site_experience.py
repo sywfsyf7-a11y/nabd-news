@@ -1119,6 +1119,18 @@ class SiteExperienceTests(unittest.TestCase):
         self.assertGreater(remaining, 0)
         self.assertTrue(connection.closed)
 
+    def test_gemini_quota_cooldowns_are_isolated_per_account_without_exposing_keys(self):
+        first_key = "secret-account-one"
+        second_key = "secret-account-two"
+        first_state = world_pulse._gemini_key_cooldown_state_key("gemini-flash", first_key)
+        second_state = world_pulse._gemini_key_cooldown_state_key("gemini-flash", second_key)
+
+        self.assertNotEqual(first_state, second_state)
+        self.assertTrue(first_state.startswith("gemini_key_cooldown:"))
+        self.assertTrue(first_state.endswith(":gemini-flash"))
+        self.assertNotIn(first_key, first_state)
+        self.assertNotIn(second_key, second_state)
+
     def test_existing_image_query_includes_stale_matches_for_rotation(self):
         class FakeCursor:
             def __init__(self):
