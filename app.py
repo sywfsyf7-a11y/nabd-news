@@ -186,6 +186,14 @@ GEMINI_IMAGE_COOLDOWN_STATE_KEY = f"gemini_image_cooldown:{_GEMINI_CREDENTIAL_FI
 
 def _gemini_auth_cooldown_state_key(model: str) -> str:
     return f"gemini_auth_cooldown:{_GEMINI_CREDENTIAL_FINGERPRINT}:{model}"
+
+
+def _gemini_key_cooldown_state_key(model: str, api_key: str) -> str:
+    """Return a per-credential cooldown key without persisting or logging the secret."""
+    fingerprint = hashlib.sha256(str(api_key).encode("utf-8")).hexdigest()[:16]
+    return f"gemini_key_cooldown:{fingerprint}:{model}"
+
+
 NEWS_REFRESH_WEBHOOK_TOKEN = os.getenv("NEWS_REFRESH_WEBHOOK_TOKEN", "").strip()
 # Hard cap: process exactly one queued story per publishing tick, regardless of stale Render env overrides.
 MAX_ARTICLES_PER_REFRESH = 1
@@ -6041,6 +6049,19 @@ def _is_gemini_transient_server_error(exc: Exception) -> bool:
         ))
     )
 
+
+def _is_gemini_bad_request_error(exc: Exception) -> bool:
+    """Identify model/request-level 400 errors so another configured model can be tried."""
+    detail = str(exc or "").casefold()
+    status = getattr(exc, "status_code", None)
+    code = getattr(exc, "code", None)
+    try:
+        numeric_status = int(status or code or 0)
+    except (TypeError, ValueError):
+        numeric_status = 0
+    return numeric_status == 400 or "400 bad request" in detail or "invalid_argument" in detail
+
+
 def _is_gemini_auth_error(exc: Exception) -> bool:
     """Recognize authentication/permission failures without exposing credential data."""
     detail = str(exc or "").casefold()
@@ -6516,6 +6537,10 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
 
     def model_cooldown(candidate_model: str) -> tuple[int, str]:
         remaining, reason = _shared_gemini_cooldown_remaining(f"gemini_cooldown:{candidate_model}")
+        # Older releases stored 429 cooldowns per model, which incorrectly blocked every
+        # independent account. Rate limits are now isolated to the credential that hit them.
+        if reason == "rate_limited_429":
+            remaining, reason = 0, ""
         auth_remaining, auth_reason = _shared_gemini_cooldown_remaining(
             _gemini_auth_cooldown_state_key(candidate_model)
         )
@@ -6602,6 +6627,16 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                 for key_index, api_key in enumerate(batch_api_keys):
                     if api_calls_used >= MAX_GEMINI_API_CALLS_PER_REFRESH:
                         break
+                    key_cooldown, key_cooldown_reason = _shared_gemini_cooldown_remaining(
+                        _gemini_key_cooldown_state_key(active_model, api_key)
+                    )
+                    if key_cooldown > 0:
+                        logger.info(
+                            "Gemini credential skipped in cooldown (model=%s credential=%d/%d reason=%s remaining=%ds)",
+                            active_model, key_index + 1, len(batch_api_keys),
+                            key_cooldown_reason, key_cooldown,
+                        )
+                        continue
                     api_calls_used += 1
                     try:
                         # SDK retries are disabled so the per-refresh API-call budget is real.
@@ -6669,30 +6704,43 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
 
                         is_rate_limited = _is_gemini_rate_limit_error(model_exc)
                         is_transient = _is_gemini_transient_server_error(model_exc)
+                        is_bad_request = _is_gemini_bad_request_error(model_exc)
                         is_invalid_response = isinstance(model_exc, _InvalidEditorialResponse)
-                        if not (is_rate_limited or is_transient or is_invalid_response):
+                        if not (is_rate_limited or is_transient or is_invalid_response or is_bad_request):
                             raise
                         last_model_error = model_exc
-                        if is_invalid_response:
+                        if is_invalid_response or is_bad_request:
                             _persist_shared_gemini_cooldown(
                                 "invalid_response",
                                 state_key=f"gemini_cooldown:{active_model}",
                             )
                             logger.warning(
-                                "Gemini model returned unusable structured JSON (model=%s); trying another model if budget permits",
+                                "Gemini model rejected editorial request (model=%s error=%s); trying another configured model if budget permits",
                                 active_model,
+                                "400" if is_bad_request else "invalid_structured_response",
                             )
-                        else:
-                            failure_reason = "rate_limited_429" if is_rate_limited else "transient_server_error"
+                            break
+                        elif is_rate_limited:
                             _persist_shared_gemini_cooldown(
-                                failure_reason, state_key=f"gemini_cooldown:{active_model}"
+                                "rate_limited_429",
+                                state_key=_gemini_key_cooldown_state_key(active_model, api_key),
                             )
                             logger.warning(
-                                "Gemini model failed (model=%s error=%s); trying next configured model if budget permits",
-                                active_model,
-                                "429" if is_rate_limited else "5xx",
+                                "Gemini credential rate-limited (model=%s credential=%d/%d); trying the next independent account if budget permits",
+                                active_model, key_index + 1, len(batch_api_keys),
                             )
-                        break
+                            if key_index < len(batch_api_keys) - 1:
+                                continue
+                            break
+                        else:
+                            _persist_shared_gemini_cooldown(
+                                "transient_server_error", state_key=f"gemini_cooldown:{active_model}"
+                            )
+                            logger.warning(
+                                "Gemini model failed (model=%s error=5xx); trying next configured model if budget permits",
+                                active_model,
+                            )
+                            break
 
                 if stories is not None or auth_failed_all_credentials:
                     break

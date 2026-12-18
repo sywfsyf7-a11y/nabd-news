@@ -148,5 +148,6 @@ Editorial enrichment uses the configured Gemini API credentials only. The applic
 
 - Add Gemini API keys as secret environment variables in Render; never paste keys into source control or chat.
 - Multiple keys from the same Google Cloud project share that project's quota and do not multiply its rate limits. Keys from separate projects may have separate quotas, subject to Google's current limits.
+- A 429 quota response cools down only the affected credential/model pair; the next configured account is tried within the refresh request budget. Credential fingerprints are one-way hashes and API key values are never written to logs or cooldown state.
 - When Gemini models/credentials are unavailable or return invalid editorial output, the newsroom retains the original source headline and link rather than inventing article details.
 - No Groq key or Groq account is required or used by the editorial publishing path.

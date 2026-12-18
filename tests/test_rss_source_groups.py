@@ -500,7 +500,10 @@ class GeminiRequestBudgetTests(unittest.TestCase):
         self.assertEqual(generate.call_args_list[1].kwargs["model"], "gemini-3.1-flash-lite")
         self.assertEqual(set(translated), {0})
         persist.assert_called_once_with(
-            "rate_limited_429", state_key="gemini_cooldown:gemini-3.5-flash-lite"
+            "rate_limited_429",
+            state_key=world_pulse._gemini_key_cooldown_state_key(
+                "gemini-3.5-flash-lite", "test-key"
+            ),
         )
 
     def test_translation_stops_after_configured_api_call_budget(self):
