@@ -6502,14 +6502,11 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
     if not raw_articles:
         return {}
     if not api_keys or genai is None or types is None:
-        fallback_result: dict[int, dict[str, str]] = {}
-        for fallback_start in range(0, len(raw_articles), 6):
-            fallback_result.update(
-                _groq_editorial_fallback(
-                    raw_articles, fallback_start, min(fallback_start + 6, len(raw_articles))
-                )
-            )
-        return fallback_result
+        logger.warning(
+            "Gemini editorial enrichment unavailable: configured_keys=%d sdk_available=%s; retaining source-language articles",
+            len(api_keys), bool(genai is not None and types is not None),
+        )
+        return {}
     primary_model = GEMINI_MODEL
     # Keep the model failover order bounded and independent of credential rotation.
     configured_models = list(dict.fromkeys(
@@ -6534,17 +6531,10 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
         cooling_models.append((candidate_model, remaining, reason))
     if not initial_model:
         logger.info(
-            "All configured Gemini models are cooling down (%s); trying independent editorial fallback",
+            "All configured Gemini models are cooling down (%s); no external provider is configured, retaining source-language articles",
             ", ".join(f"{model}:{remaining}s/{reason}" for model, remaining, reason in cooling_models),
         )
-        fallback_result: dict[int, dict[str, str]] = {}
-        for fallback_start in range(0, len(raw_articles), 6):
-            fallback_result.update(
-                _groq_editorial_fallback(
-                    raw_articles, fallback_start, min(fallback_start + 6, len(raw_articles))
-                )
-            )
-        return fallback_result
+        return {}
     if initial_model != primary_model:
         logger.info(
             "Primary Gemini model unavailable in cooldown; starting this refresh with alternate model=%s",
@@ -6708,10 +6698,6 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                     break
 
             if stories is None:
-                groq_result = _groq_editorial_fallback(raw_articles, batch_start, batch_end)
-                if groq_result:
-                    result.update(groq_result)
-                    continue
                 if last_model_error is not None:
                     raise last_model_error
                 logger.info(
