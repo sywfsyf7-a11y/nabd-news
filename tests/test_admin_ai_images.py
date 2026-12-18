@@ -1,6 +1,10 @@
 """Regression tests for admin-selected AI illustration generation and image persistence."""
+import io
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from PIL import Image
 
 import app as world_pulse
 
@@ -40,6 +44,59 @@ class AdminAiImageTests(unittest.TestCase):
         normalised = world_pulse._normalise_story(row, "en")
         self.assertEqual(normalised["image_url"], row["image_url"])
         self.assertEqual(normalised["image_source"], "gemini_generated")
+
+    def test_image_generation_rotates_to_next_account_after_429(self):
+        image_buffer = io.BytesIO()
+        Image.new("RGB", (640, 360), (40, 80, 120)).save(image_buffer, format="JPEG")
+        image_bytes = image_buffer.getvalue()
+
+        first_interactions = SimpleNamespace(
+            create=MagicMock(side_effect=RuntimeError("429 RESOURCE_EXHAUSTED quota exceeded"))
+        )
+        second_interactions = SimpleNamespace(
+            create=MagicMock(return_value=SimpleNamespace(
+                output_image=SimpleNamespace(data=image_bytes)
+            ))
+        )
+        first_client = SimpleNamespace(interactions=first_interactions)
+        second_client = SimpleNamespace(interactions=second_interactions)
+
+        def make_client(*, api_key, http_options):
+            return first_client if api_key == "account-one" else second_client
+
+        fake_genai = SimpleNamespace(Client=MagicMock(side_effect=make_client))
+        fake_types = SimpleNamespace(HttpOptions=lambda **kwargs: SimpleNamespace(**kwargs))
+
+        with (
+            patch.object(world_pulse, "GEMINI_IMAGE_GENERATION_ENABLED", True),
+            patch.object(world_pulse, "GEMINI_IMAGE_API_KEYS", ("account-one", "account-two")),
+            patch.object(world_pulse, "GEMINI_API_KEY", "account-one"),
+            patch.object(world_pulse, "GEMINI_IMAGE_MODEL", "gemini-image-test"),
+            patch.object(world_pulse, "genai", fake_genai),
+            patch.object(world_pulse, "types", fake_types),
+            patch.object(world_pulse, "_control_enabled", return_value=True),
+            patch.object(world_pulse, "_shared_gemini_cooldown_remaining", return_value=(0, "")),
+            patch.object(world_pulse, "_persist_shared_gemini_cooldown", return_value=True) as persist,
+            patch.object(world_pulse, "_build_gemini_image_prompt", return_value="Editorial illustration prompt"),
+            patch.object(world_pulse, "_store_gemini_generated_image", return_value="a" * 32),
+            patch.object(world_pulse, "_GEMINI_TRANSIENT_ERROR_UNTIL", 0),
+        ):
+            result = world_pulse._generate_gemini_article_image({
+                "title_en": "A verified technology announcement",
+                "summary_en": "The source describes a technology announcement.",
+                "category": "technology",
+                "original_language": "en",
+            })
+
+        self.assertEqual(result["image_url"], "/media/generated/" + ("a" * 32))
+        first_interactions.create.assert_called_once()
+        second_interactions.create.assert_called_once()
+        persist.assert_called_once_with(
+            "rate_limited_429",
+            state_key=world_pulse._gemini_key_cooldown_state_key(
+                "image:gemini-image-test", "account-one"
+            ),
+        )
 
     def test_invalid_generated_image_route_is_rejected(self):
         self.assertFalse(world_pulse._image_license_verified({

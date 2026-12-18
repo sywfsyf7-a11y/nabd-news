@@ -4397,7 +4397,7 @@ EDITORIAL ACCURACY AND RIGHTS:
 - Output only the finished image, no explanation or prompt text."""
     
 def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = False) -> dict[str, Any]:
-    global _GEMINI_RATE_LIMIT_UNTIL, _GEMINI_TRANSIENT_ERROR_UNTIL
+    global _GEMINI_TRANSIENT_ERROR_UNTIL
     image_api_keys = tuple(dict.fromkeys(
         value for value in (*GEMINI_IMAGE_API_KEYS, GEMINI_API_KEY) if value
     ))
@@ -4411,16 +4411,11 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
         return {}
     with _GEMINI_STATUS_LOCK:
         now = time.monotonic()
-        if now < _GEMINI_RATE_LIMIT_UNTIL or now < _GEMINI_TRANSIENT_ERROR_UNTIL:
+        if now < _GEMINI_TRANSIENT_ERROR_UNTIL:
             return {}
     shared_remaining, shared_reason = _shared_gemini_cooldown_remaining(GEMINI_IMAGE_COOLDOWN_STATE_KEY)
-    if shared_remaining > 0:
-        deadline = time.monotonic() + shared_remaining
-        with _GEMINI_STATUS_LOCK:
-            if shared_reason == "rate_limited_429":
-                _GEMINI_RATE_LIMIT_UNTIL = max(_GEMINI_RATE_LIMIT_UNTIL, deadline)
-            else:
-                _GEMINI_TRANSIENT_ERROR_UNTIL = max(_GEMINI_TRANSIENT_ERROR_UNTIL, deadline)
+    # Ignore legacy image-wide 429 cooldowns; current rate limits are per account.
+    if shared_remaining > 0 and shared_reason != "rate_limited_429":
         logger.info("Gemini image generation skipped due to shared cooldown (%s)", shared_reason)
         return {}
     prompt = _build_gemini_image_prompt(raw)
@@ -4429,7 +4424,20 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
     try:
         interaction = None
         last_auth_error = None
+        last_rate_limit_error = None
+        eligible_key_count = 0
+        image_model_cooldown_name = f"image:{GEMINI_IMAGE_MODEL}"
         for key_index, image_api_key in enumerate(image_api_keys):
+            key_cooldown, key_cooldown_reason = _shared_gemini_cooldown_remaining(
+                _gemini_key_cooldown_state_key(image_model_cooldown_name, image_api_key)
+            )
+            if key_cooldown > 0:
+                logger.info(
+                    "Gemini image credential skipped in cooldown (credential=%d/%d reason=%s remaining=%ds)",
+                    key_index + 1, len(image_api_keys), key_cooldown_reason, key_cooldown,
+                )
+                continue
+            eligible_key_count += 1
             client = genai.Client(
                 api_key=image_api_key,
                 http_options=types.HttpOptions(timeout=GEMINI_IMAGE_TIMEOUT_SECONDS * 1000),
@@ -4447,6 +4455,19 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
                 )
                 break
             except Exception as image_exc:
+                if _is_gemini_rate_limit_error(image_exc):
+                    last_rate_limit_error = image_exc
+                    _persist_shared_gemini_cooldown(
+                        "rate_limited_429",
+                        state_key=_gemini_key_cooldown_state_key(image_model_cooldown_name, image_api_key),
+                    )
+                    logger.warning(
+                        "Gemini image credential rate-limited; trying the next independent account (%d/%d)",
+                        key_index + 1, len(image_api_keys),
+                    )
+                    if key_index < len(image_api_keys) - 1:
+                        continue
+                    raise
                 if _is_gemini_auth_error(image_exc) and key_index < len(image_api_keys) - 1:
                     last_auth_error = image_exc
                     logger.warning(
@@ -4460,6 +4481,11 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
         if interaction is None:
             if last_auth_error is not None:
                 raise last_auth_error
+            if last_rate_limit_error is not None:
+                raise last_rate_limit_error
+            if eligible_key_count == 0:
+                logger.info("Gemini image generation skipped: all configured credentials are cooling down")
+                return {}
             raise RuntimeError("Gemini image generation did not return an interaction")
         output_image = getattr(interaction, "output_image", None)
         encoded = getattr(output_image, "data", None) if output_image is not None else None
@@ -4500,10 +4526,7 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
         authentication_error = _is_gemini_auth_error(exc)
         cooldown_until = None
         if rate_limited:
-            _GEMINI_RATE_LIMIT_UNTIL = max(
-                _GEMINI_RATE_LIMIT_UNTIL,
-                time.monotonic() + GEMINI_429_COOLDOWN_MINUTES * 60,
-            )
+            # Each eligible image credential already has its own persisted 429 cooldown.
             cooldown_until = (datetime.now(timezone.utc) + timedelta(minutes=GEMINI_429_COOLDOWN_MINUTES)).isoformat()
         elif transient_server_error:
             _GEMINI_TRANSIENT_ERROR_UNTIL = max(
@@ -4533,11 +4556,9 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
                 "at": datetime.now(timezone.utc).isoformat(),
                 "cooldown_until": cooldown_until,
             })
-        if rate_limited or transient_server_error or authentication_error:
+        if transient_server_error or authentication_error:
             _persist_shared_gemini_cooldown(
-                "rate_limited_429" if rate_limited
-                else "transient_server_error" if transient_server_error
-                else "authentication_error",
+                "transient_server_error" if transient_server_error else "authentication_error",
                 state_key=GEMINI_IMAGE_COOLDOWN_STATE_KEY,
             )
         return {}
@@ -6518,7 +6539,7 @@ def _groq_editorial_fallback(
 
 
 def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, str]]:
-    global _GEMINI_RATE_LIMIT_UNTIL, _GEMINI_TRANSIENT_ERROR_UNTIL
+    global _GEMINI_TRANSIENT_ERROR_UNTIL
     api_keys = tuple(dict.fromkeys(value for value in (*GEMINI_API_KEYS, GEMINI_API_KEY) if value))
     if not raw_articles:
         return {}
@@ -6795,10 +6816,8 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
             authentication_error = _is_gemini_auth_error(exc)
             cooldown_until = None
             if rate_limited:
-                _GEMINI_RATE_LIMIT_UNTIL = max(
-                    _GEMINI_RATE_LIMIT_UNTIL,
-                    time.monotonic() + GEMINI_429_COOLDOWN_MINUTES * 60,
-                )
+                # Each credential already received its own persisted 429 cooldown above.
+                # Do not apply a global in-memory breaker that would also block image work.
                 cooldown_until = (datetime.now(timezone.utc) + timedelta(minutes=GEMINI_429_COOLDOWN_MINUTES)).isoformat()
             elif transient_server_error:
                 _GEMINI_TRANSIENT_ERROR_UNTIL = max(
@@ -6830,17 +6849,21 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                     "at": datetime.now(timezone.utc).isoformat(),
                     "cooldown_until": cooldown_until if (rate_limited or transient_server_error or authentication_error) else _LAST_GEMINI_ERROR.get("cooldown_until"),
                 })
-            if rate_limited or transient_server_error:
-                cooldown_minutes = GEMINI_429_COOLDOWN_MINUTES if rate_limited else GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES
-                reason = "429 quota/rate limit" if rate_limited else "temporary 5xx server error"
-                failed_reason = "rate_limited_429" if rate_limited else "transient_server_error"
-                _persist_shared_gemini_cooldown(failed_reason, state_key=f"gemini_cooldown:{active_model}")
+            if rate_limited:
                 logger.warning(
-                    "Gemini request circuit breaker enabled for %d minutes after %s; shared cooldown saved for all workers; source-language news and image search will continue",
-                    cooldown_minutes, reason,
+                    "Gemini editorial credentials exhausted their available quota for this refresh; per-account cooldowns are saved and source-language publishing will continue"
                 )
-                # A rate limit or upstream outage should stop this refresh after the
-                # bounded model failover chain, not consume calls on later story batches.
+                # Every attempted credential has its own persisted cooldown. Do not
+                # write a model-wide 429 cooldown that blocks independent accounts later.
+                break
+            elif transient_server_error:
+                _persist_shared_gemini_cooldown(
+                    "transient_server_error", state_key=f"gemini_cooldown:{active_model}"
+                )
+                logger.warning(
+                    "Gemini model circuit breaker enabled for %d minutes after a temporary 5xx error; source-language news and image search will continue",
+                    GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES,
+                )
                 break
             elif authentication_error:
                 _persist_shared_gemini_cooldown(

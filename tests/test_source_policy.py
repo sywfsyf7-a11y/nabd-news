@@ -753,7 +753,7 @@ class SourcePolicyTests(unittest.TestCase):
             "authentication_failed",
         )
 
-    def test_gemini_429_trips_circuit_breaker_and_stops_remaining_batches(self):
+    def test_gemini_429_cools_down_each_credential_model_pair_and_stops_remaining_batches(self):
         from unittest.mock import MagicMock, patch
 
         fake_client = MagicMock()
@@ -770,25 +770,38 @@ class SourcePolicyTests(unittest.TestCase):
             for i in range(8)
         ]
         with patch.object(world_pulse.genai, "Client", return_value=fake_client):
-            with patch.object(world_pulse, "GEMINI_API_KEY", "test-key"), patch.object(world_pulse, "MAX_GEMINI_API_CALLS_PER_REFRESH", 4):
-                with patch.object(world_pulse, "_GEMINI_RATE_LIMIT_UNTIL", 0.0):
-                    with patch.object(world_pulse, "GEMINI_429_COOLDOWN_MINUTES", 60):
-                        result = world_pulse._translate_batch(articles)
-                        self.assertEqual(result, {})
-                        self.assertEqual(fake_client.models.generate_content.call_count, 3)
-                        self.assertEqual(
-                            fake_client.models.generate_content.call_args_list[0].kwargs["model"],
-                            world_pulse.GEMINI_MODEL,
-                        )
-                        self.assertEqual(
-                            fake_client.models.generate_content.call_args_list[1].kwargs["model"],
-                            world_pulse.GEMINI_FALLBACK_MODEL_2,
-                        )
-                        self.assertEqual(
-                            fake_client.models.generate_content.call_args_list[2].kwargs["model"],
-                            world_pulse.GEMINI_FALLBACK_MODEL,
-                        )
-                        self.assertGreater(world_pulse._GEMINI_RATE_LIMIT_UNTIL, world_pulse.time.monotonic())
+            with patch.object(world_pulse, "_persist_shared_gemini_cooldown", return_value=True) as persist:
+                with patch.object(world_pulse, "GEMINI_API_KEY", "test-key"), patch.object(world_pulse, "MAX_GEMINI_API_CALLS_PER_REFRESH", 4):
+                    with patch.object(world_pulse, "_GEMINI_RATE_LIMIT_UNTIL", 0.0):
+                        with patch.object(world_pulse, "GEMINI_429_COOLDOWN_MINUTES", 60):
+                            result = world_pulse._translate_batch(articles)
+                            self.assertEqual(result, {})
+                            self.assertEqual(fake_client.models.generate_content.call_count, 3)
+                            self.assertEqual(
+                                fake_client.models.generate_content.call_args_list[0].kwargs["model"],
+                                world_pulse.GEMINI_MODEL,
+                            )
+                            self.assertEqual(
+                                fake_client.models.generate_content.call_args_list[1].kwargs["model"],
+                                world_pulse.GEMINI_FALLBACK_MODEL_2,
+                            )
+                            self.assertEqual(
+                                fake_client.models.generate_content.call_args_list[2].kwargs["model"],
+                                world_pulse.GEMINI_FALLBACK_MODEL,
+                            )
+                            self.assertEqual(world_pulse._GEMINI_RATE_LIMIT_UNTIL, 0.0)
+                            self.assertEqual(persist.call_count, 3)
+                            self.assertEqual(
+                                [call.kwargs["state_key"] for call in persist.call_args_list],
+                                [
+                                    world_pulse._gemini_key_cooldown_state_key(model, "test-key")
+                                    for model in (
+                                        world_pulse.GEMINI_MODEL,
+                                        world_pulse.GEMINI_FALLBACK_MODEL_2,
+                                        world_pulse.GEMINI_FALLBACK_MODEL,
+                                    )
+                                ],
+                            )
 
     def test_gemini_503_or_504_trips_short_circuit_breaker_and_stops_batches(self):
         from unittest.mock import MagicMock, patch
