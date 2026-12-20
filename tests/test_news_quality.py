@@ -226,5 +226,53 @@ class NewsQualityTests(unittest.TestCase):
         self.assertEqual(result, {})
         self.assertEqual(world_pulse.MIN_IMAGE_RELEVANCE_SCORE, 0.40)
 
+
+    def test_gemini_editorial_generation_uses_json_schema_contract(self):
+        schema = world_pulse.GEMINI_EDITORIAL_JSON_SCHEMA
+        self.assertEqual(schema["type"], "object")
+        self.assertFalse(schema["additionalProperties"])
+        story_schema = schema["properties"]["stories"]["items"]
+        self.assertEqual(story_schema["type"], "object")
+        self.assertFalse(story_schema["additionalProperties"])
+        self.assertEqual(
+            set(story_schema["required"]),
+            {
+                "index", "title_ar", "title_en", "summary_ar", "summary_en",
+                "content_ar", "content_en",
+            },
+        )
+
+        config = world_pulse.types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_json_schema=schema,
+            temperature=0.2,
+            max_output_tokens=8192,
+        )
+        self.assertEqual(config.response_json_schema["type"], "object")
+        self.assertIsNone(config.response_schema)
+
+    def test_news_queue_alternates_languages_when_both_are_waiting(self):
+        english_first = {
+            "source_url": "https://example.test/en-first",
+            "original_language": "en",
+        }
+        arabic_second = {
+            "source_url": "https://example.test/ar-second",
+            "original_language": "ar",
+        }
+        with patch.object(world_pulse, "_db_fetch_articles_needing_editorial", return_value=[]):
+            selected, _keys = world_pulse._select_news_publication_batch(
+                [english_first, arabic_second],
+                last_published_language="en",
+            )
+        self.assertEqual(selected[0]["source_url"], arabic_second["source_url"])
+
+        with patch.object(world_pulse, "_db_fetch_articles_needing_editorial", return_value=[]):
+            selected, _keys = world_pulse._select_news_publication_batch(
+                [arabic_second, english_first],
+                last_published_language="ar",
+            )
+        self.assertEqual(selected[0]["source_url"], english_first["source_url"])
+
 if __name__ == "__main__":
     unittest.main()

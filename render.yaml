@@ -25,9 +25,9 @@ services:
       - key: NEWS_REFRESH_MINUTES
         value: "5"
       - key: MAX_IMAGE_PIXELS
-        value: "8000000"
+        value: "6000000"
       - key: MAX_SOURCE_IMAGE_BYTES
-        value: "12582912"
+        value: "8388608"
       - key: MAX_IMAGE_UPLOAD_BYTES
         value: "20971520"
       - key: ARCHIVE_ROWS_PER_CATEGORY_LANGUAGE
@@ -79,9 +79,9 @@ services:
       - key: MAX_ARTICLES_PER_CATEGORY
         value: "3"
       - key: MAX_IMAGE_LOOKUPS_PER_REFRESH
-        value: "2"
+        value: "1"
       - key: IMAGE_REVALIDATION_BATCH_SIZE
-        value: "3"
+        value: "1"
       - key: SOURCE_LINK_REPAIR_BATCH_SIZE
         value: "12"
       - key: NEWS_CONTENT_AUDIT_ONCE
