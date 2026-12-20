@@ -2703,7 +2703,7 @@ def _sync_cached_image_metadata(articles: list[dict[str, Any]]) -> None:
                         "image_source": "editorial_generated",
                         "image_credit": "", "image_credit_url": "",
                         "image_provider_url": "", "image_license_url": "",
-                        "image_relevance_verified": False,
+                        "image_safety_reviewed": False,
                         "image_relevance_verified": False,
                     })
                 story["image_license_name"] = _image_license_label(
@@ -5083,6 +5083,7 @@ def _resolve_article_image(raw: dict[str, Any]) -> dict[str, Any]:
                 "image_provider_url": raw.get("image_provider_url") or "",
                 "image_license_url": raw.get("image_license_url") or "",
                 "image_checked_at": checked,
+                "image_safety_reviewed": True,
                 "image_relevance_verified": True,
             }
 
@@ -8356,7 +8357,7 @@ def _normalise_story(row: dict[str, Any], lang: str) -> dict[str, Any]:
     ):
         story.update({"image_url": "", "image_source": "none", "image_credit": "",
                       "image_credit_url": "", "image_provider_url": "", "image_license_url": "",
-                      "image_relevance_verified": False})
+                      "image_safety_reviewed": False, "image_relevance_verified": False})
     if not story.get("slug"):
         story["slug"] = _slug_for_url(story.get("source_url", "world-pulse"))
     native_lang = str(story.get("original_language") or "en").casefold()
