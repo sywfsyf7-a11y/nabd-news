@@ -113,7 +113,7 @@ NEWS_STARTUP_REFRESH_DELAY_SECONDS = max(0, min(180, int(os.getenv("NEWS_STARTUP
 _PROCESS_STARTED_MONOTONIC = time.monotonic()
 RSS_TIMEOUT_SECONDS = max(2, int(os.getenv("RSS_TIMEOUT_SECONDS", "6")))
 RSS_BATCH_TIMEOUT_SECONDS = max(8, min(60, int(os.getenv("RSS_BATCH_TIMEOUT_SECONDS", "35"))))
-IMAGE_ENRICHMENT_BATCH_TIMEOUT_SECONDS = max(5, min(120, int(os.getenv("IMAGE_ENRICHMENT_BATCH_TIMEOUT_SECONDS", "65"))))
+IMAGE_ENRICHMENT_BATCH_TIMEOUT_SECONDS = max(5, min(120, int(os.getenv("IMAGE_ENRICHMENT_BATCH_TIMEOUT_SECONDS", "75"))))
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 # Optional independent editorial provider. Free Groq capacity is bounded, so the
 # shared database gate limits fallback attempts to one every 15 minutes by default.
@@ -125,7 +125,7 @@ GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.8-flash").s
 GEMINI_FALLBACK_MODEL_2 = os.getenv("GEMINI_FALLBACK_MODEL_2", "gemini-3.1-flash-lite").strip()
 GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-nano-banana-2.1").strip()
 GEMINI_IMAGE_REVIEW_MODEL = os.getenv("GEMINI_IMAGE_REVIEW_MODEL", GEMINI_FALLBACK_MODEL).strip()
-GEMINI_IMAGE_REVIEW_TIMEOUT_SECONDS = max(12, min(35, int(os.getenv("GEMINI_IMAGE_REVIEW_TIMEOUT_SECONDS", "22"))))
+GEMINI_IMAGE_REVIEW_TIMEOUT_SECONDS = max(10, min(30, int(os.getenv("GEMINI_IMAGE_REVIEW_TIMEOUT_SECONDS", "18"))))
 SMITHSONIAN_API_KEY = os.getenv("SMITHSONIAN_API_KEY", "").strip()
 GEMINI_IMAGE_GENERATION_ENABLED = os.getenv("GEMINI_IMAGE_GENERATION_ENABLED", "true").lower() not in {"0", "false", "no"}
 # Manual admin generation is an explicitly requested action; it does not enable scheduled AI image generation.
@@ -136,7 +136,8 @@ MAX_GEMINI_IMAGES_PER_24H = max(0, min(100, int(os.getenv("MAX_GEMINI_IMAGES_PER
 GEMINI_429_COOLDOWN_MINUTES = max(5, min(1440, int(os.getenv("GEMINI_429_COOLDOWN_MINUTES", "60"))))
 GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES = max(1, min(60, int(os.getenv("GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES", "10"))))
 GEMINI_INVALID_RESPONSE_COOLDOWN_MINUTES = max(1, min(60, int(os.getenv("GEMINI_INVALID_RESPONSE_COOLDOWN_MINUTES", "5"))))
-GEMINI_IMAGE_TIMEOUT_SECONDS = max(15, min(120, int(os.getenv("GEMINI_IMAGE_TIMEOUT_SECONDS", "75"))))
+GEMINI_IMAGE_TIMEOUT_SECONDS = max(8, min(60, int(os.getenv("GEMINI_IMAGE_TIMEOUT_SECONDS", "15"))))
+MAX_GEMINI_IMAGE_KEY_ATTEMPTS_PER_STORY = max(1, min(6, int(os.getenv("MAX_GEMINI_IMAGE_KEY_ATTEMPTS_PER_STORY", "2"))))
 GEMINI_AUTH_ERROR_COOLDOWN_MINUTES = max(15, min(240, int(os.getenv("GEMINI_AUTH_ERROR_COOLDOWN_MINUTES", "60"))))
 GEMINI_TIMEOUT_SECONDS = max(8, min(45, int(os.getenv("GEMINI_TIMEOUT_SECONDS", "20"))))
 # Six bounded credential attempts are available for a refresh. A successful key stops
@@ -4670,6 +4671,7 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
         last_auth_error = None
         last_rate_limit_error = None
         eligible_key_count = 0
+        image_key_attempts = 0
         image_model_cooldown_name = f"image:{GEMINI_IMAGE_MODEL}"
         for key_index, image_api_key in enumerate(image_api_keys):
             key_cooldown, key_cooldown_reason = _shared_gemini_cooldown_remaining(
@@ -4681,6 +4683,13 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
                     key_index + 1, len(image_api_keys), key_cooldown_reason, key_cooldown,
                 )
                 continue
+            if image_key_attempts >= MAX_GEMINI_IMAGE_KEY_ATTEMPTS_PER_STORY:
+                logger.info(
+                    "Gemini image key-attempt budget reached: attempts=%d max=%d; keeping the local editorial fallback",
+                    image_key_attempts, MAX_GEMINI_IMAGE_KEY_ATTEMPTS_PER_STORY,
+                )
+                break
+            image_key_attempts += 1
             eligible_key_count += 1
             client = genai.Client(
                 api_key=image_api_key,

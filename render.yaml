@@ -70,6 +70,14 @@ services:
         value: "gemini-nano-banana-2.1"
       - key: GEMINI_IMAGE_REVIEW_MODEL
         value: "gemini-3.8-flash"
+      - key: GEMINI_IMAGE_TIMEOUT_SECONDS
+        value: "15"
+      - key: MAX_GEMINI_IMAGE_KEY_ATTEMPTS_PER_STORY
+        value: "2"
+      - key: GEMINI_IMAGE_REVIEW_TIMEOUT_SECONDS
+        value: "18"
+      - key: IMAGE_ENRICHMENT_BATCH_TIMEOUT_SECONDS
+        value: "75"
       - key: SMITHSONIAN_API_KEY
         sync: false
       - key: GEMINI_IMAGE_GENERATION_ENABLED
