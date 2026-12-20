@@ -208,12 +208,15 @@ class AdminAiImageTests(unittest.TestCase):
 
         with patch.object(world_pulse, "_store_gemini_generated_image", return_value="a" * 32) as store:
             with patch.object(world_pulse, "_admin_fetch_article_by_slug", return_value={
-                "slug": "story-one", "category": "technology", "original_language": "en",
-                "title_en": "A verified technology story", "summary_en": "Source context for this story.",
+                "slug": "story-one",
+                "category": "technology",
+                "original_language": "en",
+                "title_en": "A verified technology story",
+                "summary_en": "Source context for this story.",
             }):
                 with patch.object(world_pulse, "_review_news_image_safety", return_value=(True, "approved")):
                     with patch.object(world_pulse, "_connect_db", return_value=connection):
-                            with patch.object(world_pulse, "_invalidate_db_articles_cache"):
+                        with patch.object(world_pulse, "_invalidate_db_articles_cache"):
                             result = world_pulse._admin_store_uploaded_image(
                                 "story-one",
                                 image_bytes,
