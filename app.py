@@ -6032,7 +6032,7 @@ Strict editorial rules:
 - If the source is restricted to headline-and-link-only mode, do not summarize its body or invent supporting details. If the available excerpt is too thin for a useful brief, keep the item as a source link rather than padding a thin on-site page.
 - Always complete the original source_language first: write its headline, distinct executive summary and substantive details from the supplied excerpt. Never leave the source language incomplete merely to make the translation longer.
 - Translate into the other language only when the same facts can be carried over accurately. An incomplete secondary translation is better omitted than guessed or padded.
-- For a normal-mode source with enough evidence, write an original report in 1–3 concise paragraphs, typically 50–100 words in each language when the excerpt supports that length. A compact 35–50 word brief is acceptable when it captures the supported facts clearly; never pad it with generic background or invented context, and do not pad it to meet a word count. If the source does not support even a useful brief, keep the item as a source link rather than inventing detail.
+- For a normal-mode source with enough evidence, write an original 2–3 paragraph DETAILS section. The public article gate measures this details section separately from the executive summary: after any repeated summary text is removed, the source-language details must contain at least 45 whitespace-separated words, 320 characters and 18 distinct words. Aim for 65–90 words so the report remains comfortably above the minimum. The content field must begin with new details, not by copying the executive summary; never count the summary toward the details minimum. Meet this floor only when the supplied headline and RSS excerpt genuinely support enough distinct facts. If they do not, leave the source-language details empty rather than padding, guessing or inventing; the system will not publish an incomplete internal article page.
 - Write concise Arabic and English headlines, ideally no more than 70 characters in Arabic and 90 in English. Keep the title as a headline, not a sentence-length summary.
 - The executive summary must be distinct from the title, specific to the story, and limited to 1–2 sentences. Never copy the headline into the summary or merely restate it with minor wording changes.
 - The details section must add distinct, source-supported facts beyond the headline and summary where the excerpt permits. If only one verifiable fact is available, make that limitation clear instead of artificially expanding the article. The original publisher URL must remain visible as the source.
@@ -6391,6 +6391,30 @@ def _editorial_language_fields_complete(fields: dict[str, Any], language: str) -
     )
 
 
+def _editorial_validation_diagnostics(fields: dict[str, Any], language: str) -> dict[str, Any]:
+    """Return safe length/language metrics explaining why a generated report did not pass."""
+    title = _clean_text(fields.get(f"title_{language}", ""), 1800)
+    summary = _clean_text(fields.get(f"summary_{language}", ""), 1800)
+    content = _clean_text(fields.get(f"content_{language}", ""), 12000)
+    details = _normalise_summary_body(summary, content)
+    detail_tokens = _editorial_text_key(details).split()
+    summary_tokens = _editorial_text_key(summary).split()
+    return {
+        "language": language,
+        "title_chars": len(title),
+        "title_language_ok": _text_matches_language(title, language),
+        "summary_chars": len(summary),
+        "summary_words": len(summary_tokens),
+        "summary_language_ok": _text_matches_language(summary, language),
+        "summary_distinct_from_title": not _summary_repeats_title(title, summary),
+        "details_chars_after_summary_removal": len(details),
+        "details_words_after_summary_removal": len(detail_tokens),
+        "details_unique_words": len(set(detail_tokens)),
+        "details_language_ok": _text_matches_language(details, language),
+        "details_meet_publication_floor": _editorial_body_is_substantive(details, language),
+    }
+
+
 def _editorial_batch_response_complete(
     stories: list[dict[str, Any]],
     batch_start: int,
@@ -6727,14 +6751,42 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                         if not _editorial_batch_response_complete(
                             candidate_stories, batch_start, batch_end, raw_articles=raw_articles
                         ):
+                            validation_diagnostics: list[dict[str, Any]] = []
+                            for candidate_story in candidate_stories[:6]:
+                                try:
+                                    candidate_index = int(candidate_story.get("index"))
+                                except (TypeError, ValueError):
+                                    continue
+                                if not batch_start <= candidate_index < min(batch_end, len(raw_articles)):
+                                    continue
+                                native_language = str(
+                                    raw_articles[candidate_index].get("original_language") or ""
+                                ).casefold()
+                                if native_language not in {"ar", "en"}:
+                                    native_language = (
+                                        "ar" if _looks_arabic(raw_articles[candidate_index].get("original_title", "")) else "en"
+                                    )
+                                candidate_fields = {
+                                    key: _clean_text(candidate_story.get(key, ""), 1800)
+                                    for key in ("title_ar", "title_en", "summary_ar", "summary_en")
+                                }
+                                candidate_fields.update({
+                                    key: str(candidate_story.get(key, "") or "")
+                                    for key in ("content_ar", "content_en")
+                                })
+                                validation_diagnostics.append({
+                                    "index": candidate_index,
+                                    **_editorial_validation_diagnostics(candidate_fields, native_language),
+                                })
                             logger.warning(
-                                "Gemini editorial validation rejected batch: model=%s indexes=%s native_languages=%s",
+                                "Gemini editorial validation rejected batch: model=%s indexes=%s native_languages=%s diagnostics=%s",
                                 active_model,
                                 ",".join(str(story.get("index", "?")) for story in candidate_stories[:6]),
                                 ",".join(
                                     str(raw_articles[i].get("original_language") or "unknown")
                                     for i in range(batch_start, min(batch_end, len(raw_articles)))
                                 ),
+                                json.dumps(validation_diagnostics, ensure_ascii=False)[:1800],
                             )
                             raise _InvalidEditorialResponse("Gemini response omitted or emptied one or more stories")
                         stories = candidate_stories
