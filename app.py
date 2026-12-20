@@ -188,7 +188,16 @@ def _gemini_auth_cooldown_state_key(model: str) -> str:
     return f"gemini_auth_cooldown:{_GEMINI_CREDENTIAL_FINGERPRINT}:{model}"
 
 
+GEMINI_EDITORIAL_PROMPT_VERSION = "details-floor-v2"
+
+
+def _gemini_editorial_response_cooldown_state_key(model: str) -> str:
+    """Scope invalid-response cooldowns to the exact editorial prompt contract."""
+    return f"gemini_cooldown:{model}:editorial:{GEMINI_EDITORIAL_PROMPT_VERSION}"
+
+
 def _gemini_key_cooldown_state_key(model: str, api_key: str) -> str:
+
     """Return a per-credential cooldown key without persisting or logging the secret."""
     fingerprint = hashlib.sha256(str(api_key).encode("utf-8")).hexdigest()[:16]
     return f"gemini_key_cooldown:{fingerprint}:{model}"
@@ -6617,10 +6626,15 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
 
     def model_cooldown(candidate_model: str) -> tuple[int, str]:
         remaining, reason = _shared_gemini_cooldown_remaining(f"gemini_cooldown:{candidate_model}")
-        # Older releases stored 429 cooldowns per model, which incorrectly blocked every
-        # independent account. Rate limits are now isolated to the credential that hit them.
-        if reason == "rate_limited_429":
+        # A structured-output rejection from the previous prompt contract must not block
+        # the updated editorial prompt. Provider 5xx cooldowns remain model-wide.
+        if reason in {"rate_limited_429", "invalid_response"}:
             remaining, reason = 0, ""
+        prompt_remaining, prompt_reason = _shared_gemini_cooldown_remaining(
+            _gemini_editorial_response_cooldown_state_key(candidate_model)
+        )
+        if prompt_remaining > remaining:
+            remaining, reason = prompt_remaining, prompt_reason
         auth_remaining, auth_reason = _shared_gemini_cooldown_remaining(
             _gemini_auth_cooldown_state_key(candidate_model)
         )
@@ -6820,7 +6834,7 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                         if is_invalid_response or is_bad_request:
                             _persist_shared_gemini_cooldown(
                                 "invalid_response",
-                                state_key=f"gemini_cooldown:{active_model}",
+                                state_key=_gemini_editorial_response_cooldown_state_key(active_model),
                             )
                             logger.warning(
                                 "Gemini model rejected editorial request (model=%s error=%s); trying another configured model if budget permits",
