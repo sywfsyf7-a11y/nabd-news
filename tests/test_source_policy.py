@@ -625,6 +625,8 @@ class SourcePolicyTests(unittest.TestCase):
         self.assertEqual(fake_client.interactions.create.call_count, 2)
         first_options = client_factory.call_args_list[0].kwargs["http_options"]
         self.assertEqual(first_options.retry_options.attempts, 1)
+        self.assertNotIn(429, first_options.retry_options.http_status_codes)
+        self.assertIn(504, first_options.retry_options.http_status_codes)
 
     def test_gemini_image_generation_timeout_fits_the_bounded_image_batch(self):
         self.assertLessEqual(world_pulse.GEMINI_IMAGE_TIMEOUT_SECONDS, 15)
