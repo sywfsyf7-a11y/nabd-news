@@ -5283,8 +5283,12 @@ def _enrich_article_images(raw_articles: list[dict[str, Any]], *, force_refresh:
             if isinstance(fallback, dict):
                 fallback_url = str(fallback.get("image_url") or "")
                 fallback_source = str(fallback.get("image_source") or "")
-                if fallback_url and fallback_source in TRUSTED_REUSABLE_IMAGE_SOURCES and fallback.get("image_safety_reviewed") is True
-            and fallback.get("image_relevance_verified") is True:
+                if (
+                    fallback_url
+                    and fallback_source in TRUSTED_REUSABLE_IMAGE_SOURCES
+                    and fallback.get("image_safety_reviewed") is True
+                    and fallback.get("image_relevance_verified") is True
+                ):
                     item.update(fallback)
                     item["image_checked_at"] = datetime.now(timezone.utc)
                     continue
