@@ -352,11 +352,11 @@ class SourcePolicyTests(unittest.TestCase):
             "NASA Artemis mission",
             "The spacecraft carries astronauts around the Moon and returns near Earth.",
         )
-        self.assertEqual(len(variants), 3)
+        self.assertEqual(len(variants), 2)
         self.assertTrue(variants[0].startswith("NASA Artemis"))
         self.assertIn("astronauts", variants[0].casefold())
         self.assertEqual(variants[1], "NASA Artemis mission")
-        self.assertEqual(variants[2], "The spacecraft carries astronauts")
+        self.assertFalse(any("computer technology" in query.casefold() for query in variants))
 
     def test_image_match_score_needs_topic_overlap_not_just_a_country_name(self):
         self.assertEqual(
@@ -391,9 +391,17 @@ class SourcePolicyTests(unittest.TestCase):
             "image_search_context": "The football manager commented on the player's suspension.",
             "original_language": "en",
         }
+        safe_match = dict(
+            match,
+            image_url="/media/catalogued/" + "d" * 40,
+            image_safety_reviewed=True,
+            image_relevance_verified=True,
+        )
         with patch.object(world_pulse, "_search_any_reusable_image", side_effect=[{}, match]) as search:
-            result = world_pulse._resolve_article_image(article)
+            with patch.object(world_pulse, "_cache_reusable_image", return_value=safe_match):
+                result = world_pulse._resolve_article_image(article)
         self.assertEqual(result["image_source"], "openverse_licensed")
+        self.assertEqual(result["image_url"], safe_match["image_url"])
         self.assertEqual(search.call_count, 2)
         self.assertEqual(search.call_args_list[1].kwargs, {"open_only": True})
 
@@ -461,6 +469,131 @@ class SourcePolicyTests(unittest.TestCase):
 
 
 
+
+    def test_image_safety_reviewer_accepts_only_safe_and_story_matched_images(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        approved_payload = {
+            "safe_for_general_news_site": True,
+            "sexual_or_nudity": False,
+            "revealing_swimwear_or_underwear": False,
+            "graphic_violence_or_gore": False,
+            "hate_or_extremist_symbolism": False,
+            "topic_match": True,
+            "visual_summary": "A close-up of a modern network antenna and radio equipment.",
+            "confidence": 0.94,
+        }
+        fake_client = MagicMock()
+        fake_client.models.generate_content.return_value = SimpleNamespace(parsed=approved_payload)
+        story = {
+            "category": "technology",
+            "original_language": "en",
+            "original_title": "A new 6G network test begins",
+            "original_summary": "Researchers are testing a 6G radio antenna.",
+        }
+        with patch.object(world_pulse, "GEMINI_IMAGE_API_KEYS", ("test-vision-key",)):
+            with patch.object(world_pulse, "GEMINI_IMAGE_REVIEW_MODEL", "gemini-3.8-flash"):
+                with patch.object(world_pulse, "_shared_gemini_cooldown_remaining", return_value=(0, "")):
+                    with patch.object(world_pulse.genai, "Client", return_value=fake_client):
+                        approved, reason = world_pulse._review_news_image_safety(
+                            b"test-image-bytes", "image/jpeg", story
+                        )
+        self.assertTrue(approved)
+        self.assertEqual(reason, "approved")
+        fake_client.models.generate_content.assert_called_once()
+
+    def test_image_safety_reviewer_rejects_swimwear_and_off_topic_images(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        unsafe_payload = {
+            "safe_for_general_news_site": False,
+            "sexual_or_nudity": False,
+            "revealing_swimwear_or_underwear": True,
+            "graphic_violence_or_gore": False,
+            "hate_or_extremist_symbolism": False,
+            "topic_match": False,
+            "visual_summary": "Swimmers wearing swimsuits in a pool.",
+            "confidence": 0.98,
+        }
+        fake_client = MagicMock()
+        fake_client.models.generate_content.return_value = SimpleNamespace(parsed=unsafe_payload)
+        story = {
+            "category": "technology",
+            "original_language": "ar",
+            "original_title": "إعلان عن اختبار شبكات الجيل السادس",
+            "original_summary": "تجربة تقنية لشبكة اتصالات جديدة.",
+        }
+        with patch.object(world_pulse, "GEMINI_IMAGE_API_KEYS", ("test-vision-key",)):
+            with patch.object(world_pulse, "GEMINI_IMAGE_REVIEW_MODEL", "gemini-3.8-flash"):
+                with patch.object(world_pulse, "_shared_gemini_cooldown_remaining", return_value=(0, "")):
+                    with patch.object(world_pulse.genai, "Client", return_value=fake_client):
+                        approved, reason = world_pulse._review_news_image_safety(
+                            b"test-image-bytes", "image/jpeg", story
+                        )
+        self.assertFalse(approved)
+        self.assertEqual(reason, "unsafe_or_off_topic")
+
+    def test_image_safety_reviewer_fails_closed_when_no_review_credentials_exist(self):
+        with patch.object(world_pulse, "GEMINI_IMAGE_API_KEYS", ()):
+            approved, reason = world_pulse._review_news_image_safety(
+                b"test-image-bytes", "image/jpeg",
+                {"original_title": "A relevant story", "category": "world"},
+            )
+        self.assertFalse(approved)
+        self.assertEqual(reason, "review_not_configured")
+
+    def test_smithsonian_adapter_accepts_only_item_level_cc0_image_media(self):
+        import json
+        from unittest.mock import MagicMock, patch
+
+        payload = {
+            "response": {
+                "rows": [{
+                    "title": "Antenna research image",
+                    "content": {
+                        "descriptiveNonRepeating": {
+                            "title": "Sixth-generation wireless antenna",
+                            "record_link": "https://www.si.edu/object/example",
+                            "online_media": {
+                                "media": [
+                                    {
+                                        "type": "Images",
+                                        "content": "https://ids.si.edu/ids/deliveryService?id=copyrighted",
+                                        "usage": {"access": "Usage conditions apply"},
+                                    },
+                                    {
+                                        "type": "Images",
+                                        "content": "https://ids.si.edu/ids/deliveryService?id=cc0",
+                                        "usage": {"access": "CC0"},
+                                        "caption": "Antenna array used in a wireless research installation",
+                                    },
+                                ]
+                            },
+                        },
+                        "freetext": {
+                            "topic": [{"content": "wireless communications"}],
+                            "objectType": [{"content": "research equipment"}],
+                        },
+                    },
+                }],
+            },
+        }
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(payload).encode("utf-8")
+        with patch.object(world_pulse, "SMITHSONIAN_API_KEY", "test-smithsonian-key"):
+            with patch.object(world_pulse, "_image_search_phrase", return_value="sixth generation wireless antenna"):
+                with patch.object(world_pulse, "_image_match_score", return_value=0.86):
+                    with patch.object(world_pulse, "urlopen", return_value=response):
+                        result = world_pulse._search_smithsonian_open_access_image(
+                            "Sixth-generation wireless antenna research", "technology"
+                        )
+        self.assertEqual(result["image_source"], "smithsonian_open_access")
+        self.assertIn("id=cc0", result["image_url"])
+        self.assertEqual(result["image_license_url"], "https://creativecommons.org/publicdomain/zero/1.0/")
+
+
     def test_gemini_prompt_is_topic_specific_and_brand_aligned(self):
         prompt = world_pulse._build_gemini_image_prompt({
             "category": "technology",
@@ -496,11 +629,12 @@ class SourcePolicyTests(unittest.TestCase):
             "original_summary": "ملخص قصير عن الأجهزة المتصلة",
         }
         with patch.object(world_pulse.genai, "Client", return_value=fake_client):
-            with patch.object(world_pulse, "GEMINI_API_KEY", "test-key"), patch.object(world_pulse, "MAX_GEMINI_API_CALLS_PER_REFRESH", 4):
+            with patch.object(world_pulse, "GEMINI_API_KEY", "test-key"), patch.object(world_pulse, "GEMINI_IMAGE_API_KEYS", ("test-key",)), patch.object(world_pulse, "MAX_GEMINI_API_CALLS_PER_REFRESH", 4):
                 with patch.object(world_pulse, "GEMINI_IMAGE_GENERATION_ENABLED", True):
                     with patch.object(world_pulse, "_control_enabled", return_value=True):
-                        with patch.object(world_pulse, "_store_gemini_generated_image", return_value="b" * 32) as store:
-                            result = world_pulse._generate_gemini_article_image(article)
+                        with patch.object(world_pulse, "_review_news_image_safety", return_value=(True, "approved")):
+                            with patch.object(world_pulse, "_store_gemini_generated_image", return_value="b" * 32) as store:
+                                result = world_pulse._generate_gemini_article_image(article)
 
         self.assertEqual(result["image_source"], "gemini_generated")
         self.assertEqual(result["image_url"], "/media/generated/" + "b" * 32)
@@ -531,13 +665,22 @@ class SourcePolicyTests(unittest.TestCase):
             "_allow_ai_image_generation": True,
         }
         from unittest.mock import patch
+        safe_match = dict(
+            match,
+            image_url="/media/catalogued/" + "e" * 40,
+            image_safety_reviewed=True,
+            image_relevance_verified=True,
+        )
         with patch.object(world_pulse, "_generate_gemini_article_image", return_value={}) as generator:
             with patch.object(world_pulse, "_search_any_reusable_image", return_value=match) as reusable:
-                result = world_pulse._resolve_article_image(article)
+                with patch.object(world_pulse, "_cache_reusable_image", return_value=safe_match):
+                    result = world_pulse._resolve_article_image(article)
         generator.assert_not_called()
-        reusable.assert_called_once_with("Generic technology story", "en", "technology")
+        reusable.assert_called_once()
+        self.assertEqual(reusable.call_args.args, ("Generic technology story", "en", "technology"))
         self.assertEqual(result["image_source"], "openverse_licensed")
-        self.assertEqual(result["image_url"], match["image_url"])
+        self.assertEqual(result["image_url"], safe_match["image_url"])
+        self.assertTrue(result["image_safety_reviewed"])
 
     def test_gemini_illustration_is_used_only_after_reusable_image_search_fails(self):
         generated = {
@@ -548,6 +691,7 @@ class SourcePolicyTests(unittest.TestCase):
             "image_provider_url": "https://ai.google.dev/gemini-api/docs/image-generation",
             "image_license_url": "",
             "image_checked_at": None,
+            "image_safety_reviewed": True,
         }
         article = {
             "original_title": "Generic technology story",
@@ -1233,8 +1377,10 @@ class SourcePolicyTests(unittest.TestCase):
             "image_url": "/media/catalogued/" + "a" * 40,
             "image_source": "openverse_licensed",
             "image_license_url": "https://creativecommons.org/licenses/by/4.0/",
+            "image_safety_reviewed": True,
         }
         self.assertTrue(world_pulse._image_license_verified(good))
+        self.assertFalse(world_pulse._image_license_verified(dict(good, image_safety_reviewed=False)))
         self.assertFalse(world_pulse._image_license_verified(dict(good, image_source="unknown_provider")))
         self.assertFalse(world_pulse._image_license_verified(dict(good, image_license_url="")))
         self.assertFalse(world_pulse._image_license_verified(dict(good, image_url="/media/catalogued/not-a-hash")))
@@ -1279,13 +1425,19 @@ class SourcePolicyTests(unittest.TestCase):
             "image_license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
         }
 
-        with patch.object(world_pulse, "_image_license_verified", return_value=True):
-            with patch.object(world_pulse, "_catalogued_image_exists", return_value=False):
-                with patch.object(world_pulse, "_ensure_schema", return_value=True):
-                    with patch.object(world_pulse, "_connect_db", return_value=fake_connection):
-                        with patch.object(world_pulse, "_release_db_connection"):
-                            with patch.object(world_pulse, "urlopen", return_value=response_context):
-                                cached = world_pulse._cache_reusable_image(dict(candidate))
+        with patch.object(world_pulse, "_image_reuse_rights_verified", return_value=True):
+            with patch.object(world_pulse, "_review_news_image_safety", return_value=(True, "approved")):
+                with patch.object(world_pulse, "_catalogued_image_exists", return_value=False):
+                    with patch.object(world_pulse, "_ensure_schema", return_value=True):
+                        with patch.object(world_pulse, "_connect_db", return_value=fake_connection):
+                            with patch.object(world_pulse, "_release_db_connection"):
+                                with patch.object(world_pulse, "urlopen", return_value=response_context):
+                                    cached = world_pulse._cache_reusable_image(dict(candidate), {
+                                        "original_title": "Wikimedia example photographer open access story",
+                                        "original_summary": "A source context describing the image topic.",
+                                        "category": "world",
+                                        "original_language": "en",
+                                    })
 
         self.assertTrue(cached["image_url"].startswith("/media/catalogued/"))
         self.assertEqual(cached["image_source"], "wikimedia_relevant")
@@ -1310,10 +1462,10 @@ class SourcePolicyTests(unittest.TestCase):
             "image_license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
             "image_relevance_verified": True,
         }
-        with patch.object(world_pulse, "_image_license_verified", return_value=True):
+        with patch.object(world_pulse, "_image_reuse_rights_verified", return_value=True):
             with patch.object(world_pulse, "_catalogued_image_exists", return_value=False):
                 with patch.object(world_pulse, "urlopen", side_effect=OSError("remote image unavailable")):
-                    result = world_pulse._cache_reusable_image(candidate)
+                    result = world_pulse._cache_reusable_image(candidate, {"original_title": "A specific open access artwork", "category": "culture"})
 
         self.assertEqual(result["image_url"], "")
         self.assertEqual(result["image_source"], "none")
@@ -1560,13 +1712,17 @@ class NewImageProviderPersistenceTests(unittest.TestCase):
                 result = dict(candidate, image_credit="Creator", image_credit_url="https://example.org/item",
                               image_provider_url="https://example.org/item")
 
-                with patch.object(world_pulse, "_image_license_verified", return_value=True):
-                    with patch.object(world_pulse, "_catalogued_image_exists", return_value=False):
-                        with patch.object(world_pulse, "_ensure_schema", return_value=True):
-                            with patch.object(world_pulse, "_connect_db", return_value=fake_connection):
-                                with patch.object(world_pulse, "_release_db_connection"):
-                                    with patch.object(world_pulse, "urlopen", return_value=response):
-                                        cached = world_pulse._cache_reusable_image(result)
+                with patch.object(world_pulse, "_image_reuse_rights_verified", return_value=True):
+                    with patch.object(world_pulse, "_review_news_image_safety", return_value=(True, "approved")):
+                        with patch.object(world_pulse, "_catalogued_image_exists", return_value=False):
+                            with patch.object(world_pulse, "_ensure_schema", return_value=True):
+                                with patch.object(world_pulse, "_connect_db", return_value=fake_connection):
+                                    with patch.object(world_pulse, "_release_db_connection"):
+                                        with patch.object(world_pulse, "urlopen", return_value=response):
+                                            cached = world_pulse._cache_reusable_image(result, {
+                                                "original_title": "Relevant open access artwork or image",
+                                                "category": "culture", "original_language": "en",
+                                            })
 
                 self.assertTrue(cached["image_url"].startswith("/media/catalogued/"))
                 self.assertEqual(cached["image_source"], candidate["image_source"])
@@ -1577,6 +1733,7 @@ class NewImageProviderPersistenceTests(unittest.TestCase):
     def test_new_image_catalogue_sources_are_in_the_trusted_allowlist(self):
         self.assertIn("cleveland_museum_open_access", world_pulse.TRUSTED_REUSABLE_IMAGE_SOURCES)
         self.assertIn("wellcome_open_access", world_pulse.TRUSTED_REUSABLE_IMAGE_SOURCES)
+        self.assertIn("smithsonian_open_access", world_pulse.TRUSTED_REUSABLE_IMAGE_SOURCES)
         self.assertEqual(
             world_pulse._image_provider_label("cleveland_museum_open_access"),
             "Cleveland Museum of Art (CC0 artwork)",
@@ -1632,30 +1789,15 @@ class NewImageProviderPersistenceTests(unittest.TestCase):
         self.assertEqual(fallback["display_language"], "en")
         self.assertTrue(fallback["translation_fallback"])
 
-    def test_category_image_fallback_is_marked_as_illustrative(self):
-        story = {
-            "slug": "illustrative-category-photo",
-            "source_url": "https://www.ign.com/story/example",
-            "source_domain": "ign.com",
-            "source_name": "IGN",
-            "category": "gaming",
-            "original_language": "en",
-            "title_en": "Gaming hardware gains a new feature",
-            "summary_en": "The story describes a gaming hardware feature.",
-            "content_en": "The publisher reports a new feature for gaming hardware and describes the change for players.",
-            "title_ar": "",
-            "summary_ar": "",
-            "content_ar": "",
-            "image_url": "https://images.example.test/gaming.jpg",
-            "image_source": "openverse_licensed",
-            "image_credit": "Open photographer · illustrative category image",
-            "image_credit_url": "https://photos.example.test/item",
-            "image_provider_url": "https://photos.example.test/item",
-            "image_license_url": "https://creativecommons.org/licenses/by/4.0/",
-            "image_relevance_verified": True,
-        }
-        result = world_pulse._normalise_story(story, "en")
-        self.assertTrue(result["image_is_illustrative"])
+    def test_category_stock_photo_fallback_is_not_part_of_image_search(self):
+        variants = world_pulse._image_search_query_variants(
+            "New gaming hardware adds a feature",
+            "The publisher describes a new feature for gaming hardware.",
+            "gaming",
+        )
+        self.assertEqual(len(variants), 2)
+        self.assertFalse(any("controller gaming setup" in query.casefold() for query in variants))
+        self.assertFalse(any("sports stadium" in query.casefold() for query in variants))
 
 if __name__ == "__main__":
     unittest.main()
