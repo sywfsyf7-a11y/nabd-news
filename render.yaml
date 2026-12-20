@@ -68,6 +68,10 @@ services:
         value: "6"
       - key: GEMINI_IMAGE_MODEL
         value: "gemini-nano-banana-2.1"
+      - key: GEMINI_IMAGE_REVIEW_MODEL
+        value: "gemini-3.8-flash"
+      - key: SMITHSONIAN_API_KEY
+        sync: false
       - key: GEMINI_IMAGE_GENERATION_ENABLED
         value: "true"
       - key: MAX_GEMINI_IMAGES_PER_REFRESH
