@@ -1402,6 +1402,18 @@ class SourcePolicyTests(unittest.TestCase):
         self.assertIn("unsplash_api", query)
         self.assertIn("/static/A.jpg", query)
         self.assertIn("/static/E.jpg", query)
+        self.assertIn("image_safety_reviewed", query)
+        self.assertIn("image_relevance_verified", query)
+        self.assertIn("COALESCE(image_url, '') <> ''", query)
+        self.assertEqual(
+            fake_cursor.execute.call_args.args[1],
+            (
+                world_pulse.IMAGE_RETRY_AFTER_HOURS,
+                world_pulse.IMAGE_RETRY_AFTER_HOURS,
+                world_pulse.IMAGE_CACHE_MAX_AGE_SECONDS,
+                24,
+            ),
+        )
 
     def test_licensed_photo_is_optimized_and_cached_to_supabase(self):
         import io
