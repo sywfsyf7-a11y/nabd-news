@@ -66,7 +66,10 @@ class AdminAiImageTests(unittest.TestCase):
             return first_client if api_key == "account-one" else second_client
 
         fake_genai = SimpleNamespace(Client=MagicMock(side_effect=make_client))
-        fake_types = SimpleNamespace(HttpOptions=lambda **kwargs: SimpleNamespace(**kwargs))
+        fake_types = SimpleNamespace(
+            HttpOptions=lambda **kwargs: SimpleNamespace(**kwargs),
+            HttpRetryOptions=lambda **kwargs: SimpleNamespace(**kwargs),
+        )
 
         with (
             patch.object(world_pulse, "GEMINI_IMAGE_GENERATION_ENABLED", True),
