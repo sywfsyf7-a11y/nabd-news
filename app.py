@@ -2619,10 +2619,16 @@ def _db_fetch_articles_needing_images(limit: int = 6) -> list[dict[str, Any]]:
                    AND is_hidden = FALSE
                    AND source_url <> ''
                    AND (
-                    COALESCE(image_safety_reviewed, FALSE) = FALSE
-                    OR COALESCE(image_relevance_verified, FALSE) = FALSE
-                    OR 
                     (
+                      (COALESCE(image_safety_reviewed, FALSE) = FALSE
+                       OR COALESCE(image_relevance_verified, FALSE) = FALSE)
+                      AND (
+                        COALESCE(image_url, '') <> ''
+                        OR image_checked_at IS NULL
+                        OR image_checked_at < NOW() - (%s * INTERVAL '1 hour')
+                      )
+                    )
+                    OR (
                       (
                         COALESCE(image_url, '') = ''
                         OR image_source IN ('fallback_ar', 'fallback_en', 'language_fallback',
@@ -2640,10 +2646,10 @@ def _db_fetch_articles_needing_images(limit: int = 6) -> list[dict[str, Any]]:
                       AND (image_checked_at IS NULL OR image_checked_at < NOW() - (%s * INTERVAL '1 second'))
                     )
                   )
-                ORDER BY image_relevance_verified ASC, image_checked_at ASC NULLS FIRST,
+                ORDER BY image_safety_reviewed ASC, image_relevance_verified ASC, image_checked_at ASC NULLS FIRST,
                          COALESCE(published_at, fetched_at) DESC, fetched_at DESC
                 LIMIT %s
-            """, (IMAGE_RETRY_AFTER_HOURS, IMAGE_CACHE_MAX_AGE_SECONDS, max(1, min(24, int(limit)))))
+            """, (IMAGE_RETRY_AFTER_HOURS, IMAGE_RETRY_AFTER_HOURS, IMAGE_CACHE_MAX_AGE_SECONDS, max(1, min(24, int(limit)))))
             return [dict(row) for row in cur.fetchall()]
     except Exception as exc:
         logger.debug("Image backfill query failed (%s)", type(exc).__name__)
