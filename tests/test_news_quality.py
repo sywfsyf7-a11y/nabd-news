@@ -269,7 +269,7 @@ class NewsQualityTests(unittest.TestCase):
                                 )
 
         self.assertEqual(result, {})
-        self.assertEqual(world_pulse.MIN_IMAGE_RELEVANCE_SCORE, 0.40)
+        self.assertEqual(world_pulse.MIN_IMAGE_RELEVANCE_SCORE, 0.58)
 
 
     def test_gemini_editorial_generation_uses_json_schema_contract(self):
