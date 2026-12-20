@@ -26,6 +26,7 @@ class ContentQualityAuditTests(unittest.TestCase):
             "image_provider_url": "https://commons.wikimedia.org/wiki/File:Example.jpg",
             "image_license_url": "https://creativecommons.org/licenses/by/4.0/",
             "image_checked_at": self.now - timedelta(minutes=30),
+            "image_safety_reviewed": True,
             "title_en": "NASA announces a new spacecraft mission to study a distant asteroid",
             "summary_en": "The agency outlined the mission schedule and the instruments that will study the asteroid.",
             "content_en": VALID_EN_BODY,

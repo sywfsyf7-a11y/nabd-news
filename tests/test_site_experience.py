@@ -578,7 +578,7 @@ class SiteExperienceTests(unittest.TestCase):
                     self.assertIn(term, query)
                 self.assertTrue(any(token in query for token in title.casefold().split() if len(token) > 2))
 
-    def test_category_fallback_photo_is_labelled_illustrative_and_keeps_credit(self):
+    def test_weak_category_photo_is_rejected_instead_of_used_as_story_image(self):
         candidate = {
             "image_url": "https://images.example.test/category.jpg",
             "image_source": "openverse_licensed",
@@ -588,17 +588,16 @@ class SiteExperienceTests(unittest.TestCase):
             "_image_relevance_evidence": "Video game hardware console controller setup for gaming",
             "_image_relevance_score": 0.31,
         }
-        with patch.object(world_pulse, "_image_search_query_variants", return_value=["specific story", "category query"]):
-            with patch.object(world_pulse, "_category_image_search_query", return_value="category query"):
-                with patch.object(world_pulse, "_search_any_reusable_image", side_effect=[{}, dict(candidate)]):
-                    result = world_pulse._search_article_image_with_variants(
-                        "New video game hardware", "", "en", "gaming"
-                    )
-        self.assertIn("illustrative category image", result["image_credit"])
-        self.assertIn("Photographer Name", result["image_credit"])
-        self.assertEqual(result["image_license_url"], candidate["image_license_url"])
+        with patch.object(world_pulse, "_image_search_query_variants", return_value=["specific story", "short headline"]):
+            with patch.object(world_pulse, "_search_any_reusable_image", side_effect=[dict(candidate), dict(candidate)]) as search:
+                result = world_pulse._search_article_image_with_variants(
+                    "A specific new video game network feature", "", "en", "gaming"
+                )
+        self.assertEqual(result, {})
+        self.assertEqual(search.call_count, 2)
+        self.assertTrue(search.call_args_list[1].kwargs["open_only"])
 
-    def test_long_headline_uses_labelled_category_image_when_specific_match_is_unavailable(self):
+    def test_long_headline_uses_local_art_when_specific_photo_match_is_unavailable(self):
         candidate = {
             "image_url": "https://images.example.test/gaming-category.jpg",
             "image_source": "openverse_licensed",
@@ -617,22 +616,14 @@ class SiteExperienceTests(unittest.TestCase):
         with patch.object(
             world_pulse,
             "_image_search_query_variants",
-            return_value=["specific story query", "short headline query", "category query"],
+            return_value=["specific story query", "short headline query"],
         ):
-            with patch.object(world_pulse, "_category_image_search_query", return_value="category query"):
-                with patch.object(
-                    world_pulse, "_search_any_reusable_image",
-                    side_effect=[{}, {}, dict(candidate)],
-                ):
-                    result = world_pulse._search_article_image_with_variants(
-                        long_headline, "", "en", "gaming"
-                    )
+            with patch.object(world_pulse, "_search_any_reusable_image", side_effect=[dict(candidate), dict(candidate)]):
+                result = world_pulse._search_article_image_with_variants(
+                    long_headline, "", "en", "gaming"
+                )
 
-        self.assertTrue(result)
-        self.assertIn("illustrative category image", result["image_credit"])
-        self.assertIn("Photographer Name", result["image_credit"])
-        self.assertEqual(result["image_license_url"], candidate["image_license_url"])
-        self.assertTrue(result["image_relevance_verified"])
+        self.assertEqual(result, {})
 
     def test_unrelated_portrait_does_not_match_an_oil_and_maritime_story_by_country_name_alone(self):
         unrelated = {
@@ -1169,7 +1160,9 @@ class SiteExperienceTests(unittest.TestCase):
         self.assertIn("COALESCE(image_url, '') <> ''", connection.cursor_instance.query)
         self.assertIn("INTERVAL '1 second'", connection.cursor_instance.query)
         self.assertEqual(connection.cursor_instance.params[0], world_pulse.IMAGE_RETRY_AFTER_HOURS)
-        self.assertEqual(connection.cursor_instance.params[1], world_pulse.IMAGE_CACHE_MAX_AGE_SECONDS)
+        self.assertEqual(connection.cursor_instance.params[1], world_pulse.IMAGE_RETRY_AFTER_HOURS)
+        self.assertEqual(connection.cursor_instance.params[2], world_pulse.IMAGE_CACHE_MAX_AGE_SECONDS)
+        self.assertEqual(connection.cursor_instance.params[3], 6)
         self.assertTrue(connection.closed)
 
     def test_news_is_persisted_before_image_provider_calls(self):
@@ -1352,6 +1345,7 @@ class SiteExperienceTests(unittest.TestCase):
                 "image_credit_url": "https://commons.wikimedia.org/wiki/Old_first",
                 "image_provider_url": "https://commons.wikimedia.org/wiki/Old_first",
                 "image_license_url": "https://creativecommons.org/licenses/by/4.0/",
+                "image_safety_reviewed": True,
                 "image_relevance_verified": True,
                 "image_checked_at": stale_checked,
             },
@@ -1364,6 +1358,7 @@ class SiteExperienceTests(unittest.TestCase):
                 "image_credit_url": "https://photos.example.org/old-second",
                 "image_provider_url": "https://photos.example.org/old-second",
                 "image_license_url": "https://creativecommons.org/licenses/by/4.0/",
+                "image_safety_reviewed": True,
                 "image_relevance_verified": True,
                 "image_checked_at": stale_checked,
             },
@@ -1402,6 +1397,8 @@ class SiteExperienceTests(unittest.TestCase):
                         "image_credit_url": "https://photos.example.org/new-first",
                         "image_provider_url": "https://photos.example.org/new-first",
                         "image_license_url": "https://creativecommons.org/licenses/by/4.0/",
+                        "image_safety_reviewed": True,
+                        "image_relevance_verified": True,
                         "image_checked_at": now,
                     }, complete=True)
                 else:
@@ -1674,6 +1671,8 @@ class SiteExperienceTests(unittest.TestCase):
             "image_credit_url": "https://commons.wikimedia.org/wiki/Old_photo",
             "image_provider_url": "https://commons.wikimedia.org/wiki/Old_photo",
             "image_license_url": "https://creativecommons.org/licenses/by/4.0/",
+            "image_safety_reviewed": True,
+            "image_relevance_verified": True,
             "image_checked_at": checked_at,
             "title_en": "New satellite technology launched",
             "title_ar": "",
@@ -1701,12 +1700,14 @@ class SiteExperienceTests(unittest.TestCase):
             "image_checked_at": None,
         }
         new_result = {
-            "image_url": "https://images.example.com/new-photo.jpg",
+            "image_url": "/media/catalogued/" + ("f" * 40),
             "image_source": "openverse_licensed",
             "image_credit": "New photographer",
             "image_credit_url": "https://photos.example.org/item/new-photo",
             "image_provider_url": "https://photos.example.org/item/new-photo",
             "image_license_url": "https://creativecommons.org/licenses/by/4.0/",
+            "image_safety_reviewed": True,
+            "image_relevance_verified": True,
             "image_checked_at": checked_at,
             "image_title": "New satellite technology photo",
             "_image_relevance_evidence": "New satellite technology launch communications satellite",
@@ -1715,7 +1716,8 @@ class SiteExperienceTests(unittest.TestCase):
         with patch.object(world_pulse, "_db_fetch_all", return_value=[stored]):
             with patch.object(world_pulse, "_control_enabled", return_value=True):
                 with patch.object(world_pulse, "_search_any_reusable_image", return_value=new_result):
-                    world_pulse._enrich_article_images([raw], force_refresh=True, allow_ai_generation=False)
+                    with patch.object(world_pulse, "_cache_reusable_image", return_value=new_result):
+                        world_pulse._enrich_article_images([raw], force_refresh=True, allow_ai_generation=False)
 
         self.assertEqual(raw["image_url"], new_result["image_url"])
         self.assertEqual(raw["image_credit"], "New photographer")
@@ -1881,7 +1883,7 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
             {f"{category}-{index}" for category in ("world", "gaming", "science") for index in (3, 4)},
         )
 
-    def test_category_fallback_can_search_all_rights_cleared_catalogues(self):
+    def test_category_fallback_photo_is_never_queried_as_a_third_variant(self):
         candidate = {
             "image_url": "https://images.example.test/category.jpg",
             "image_source": "openverse_licensed",
@@ -1893,19 +1895,15 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
             "_image_relevance_evidence": "Video game hardware console controller setup for gaming",
             "_image_relevance_score": 0.31,
         }
-        with patch.object(world_pulse, "_image_search_query_variants", return_value=["specific story", "category query"]):
-            with patch.object(world_pulse, "_category_image_search_query", return_value="category query"):
-                with patch.object(world_pulse, "_search_any_reusable_image", side_effect=[{}, dict(candidate)]) as search:
-                    result = world_pulse._search_article_image_with_variants(
-                        "New video game hardware", "", "en", "gaming"
-                    )
+        with patch.object(world_pulse, "_image_search_query_variants", return_value=["specific story", "short headline"]):
+            with patch.object(world_pulse, "_search_any_reusable_image", side_effect=[dict(candidate), dict(candidate)]) as search:
+                result = world_pulse._search_article_image_with_variants(
+                    "New video game hardware", "", "en", "gaming"
+                )
 
-        self.assertTrue(result["image_relevance_verified"])
-        self.assertIn("illustrative category image", result["image_credit"])
-        # The broad fallback is allowed to query specialist/public-domain/approved
-        # sources, but its result must still pass the relevance and licence checks.
-        self.assertTrue(search.call_args_list[0].kwargs == {} or search.call_args_list[0].kwargs.get("open_only") is False)
-        self.assertFalse(search.call_args_list[1].kwargs["open_only"])
+        self.assertEqual(result, {})
+        self.assertEqual(search.call_count, 2)
+        self.assertTrue(search.call_args_list[1].kwargs["open_only"])
 
     def test_partial_translation_falls_back_to_cohesive_native_article(self):
         native_body = (
@@ -2495,6 +2493,7 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
             "image_credit_url": "https://commons.wikimedia.org/wiki/File:new.jpg",
             "image_provider_url": "https://commons.wikimedia.org/wiki/File:new.jpg",
             "image_license_url": "https://creativecommons.org/licenses/by/4.0/",
+            "image_safety_reviewed": True,
             "image_relevance_verified": True,
             "image_checked_at": datetime.now(timezone.utc),
         }
@@ -2723,6 +2722,7 @@ class CataloguedImageMemoryCacheTests(unittest.TestCase):
             "image_credit_url": "https://openverse.org/image/tanker-route",
             "image_provider_url": "https://openverse.org/image/tanker-route",
             "image_license_url": "https://creativecommons.org/licenses/by/4.0/",
+            "image_safety_reviewed": True,
             "image_relevance_verified": True,
         }
 

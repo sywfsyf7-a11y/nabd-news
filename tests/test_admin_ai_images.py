@@ -37,6 +37,7 @@ class AdminAiImageTests(unittest.TestCase):
             "image_credit_url": "",
             "image_provider_url": "https://ai.google.dev/gemini-api/docs/image-generation",
             "image_license_url": "",
+            "image_safety_reviewed": True,
             "image_relevance_verified": True,
         }
 
@@ -78,6 +79,7 @@ class AdminAiImageTests(unittest.TestCase):
             patch.object(world_pulse, "_shared_gemini_cooldown_remaining", return_value=(0, "")),
             patch.object(world_pulse, "_persist_shared_gemini_cooldown", return_value=True) as persist,
             patch.object(world_pulse, "_build_gemini_image_prompt", return_value="Editorial illustration prompt"),
+            patch.object(world_pulse, "_review_news_image_safety", return_value=(True, "approved")),
             patch.object(world_pulse, "_store_gemini_generated_image", return_value="a" * 32),
             patch.object(world_pulse, "_GEMINI_TRANSIENT_ERROR_UNTIL", 0),
         ):
@@ -205,16 +207,24 @@ class AdminAiImageTests(unittest.TestCase):
         cursor.rowcount = 1
 
         with patch.object(world_pulse, "_store_gemini_generated_image", return_value="a" * 32) as store:
-            with patch.object(world_pulse, "_connect_db", return_value=connection):
-                with patch.object(world_pulse, "_invalidate_db_articles_cache"):
-                    result = world_pulse._admin_store_uploaded_image(
-                        "story-one",
-                        image_bytes,
-                        credit="",
-                        source_page_url="",
-                        license_url="",
-                        ai_generated=True,
-                    )
+            with patch.object(world_pulse, "_admin_fetch_article_by_slug", return_value={
+                "slug": "story-one",
+                "category": "technology",
+                "original_language": "en",
+                "title_en": "A verified technology story",
+                "summary_en": "Source context for this story.",
+            }):
+                with patch.object(world_pulse, "_review_news_image_safety", return_value=(True, "approved")):
+                    with patch.object(world_pulse, "_connect_db", return_value=connection):
+                        with patch.object(world_pulse, "_invalidate_db_articles_cache"):
+                            result = world_pulse._admin_store_uploaded_image(
+                                "story-one",
+                                image_bytes,
+                                credit="",
+                                source_page_url="",
+                                license_url="",
+                                ai_generated=True,
+                            )
 
         self.assertEqual(result, "saved_ai")
         store.assert_called_once()

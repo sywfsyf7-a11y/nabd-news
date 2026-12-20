@@ -62,7 +62,7 @@ Google's publisher policies disallow serving ads on screens that contain copied 
 
 ## Image catalogue and reuse rules
 
-The image catalogue is broader than the publisher list because it searches public-domain and openly licensed imagery, not other publishers' article photographs. Searches derive short, topic-aware terms from the story headline and category. A provider result is accepted only after relevance and item-level reuse checks. If no adequate story-specific image is found for technology, gaming, sports, science, or culture, the last bounded search tries a category-themed image through the same open catalogues; the image is visibly labelled as illustrative on both card and article page, with its credit and licence metadata underneath. If that attempt fails, the site keeps its local category-specific SVG. The selected image keeps an item/source page, creator or credit, licence URL, and verification time in the story metadata.
+The image catalogue is broader than the publisher list because it searches public-domain and openly licensed imagery, not other publishers' article photographs. Searches use the story headline and short source-excerpt context, and a candidate must pass all of these gates before appearing: provider-specific item-level rights validation, exact story-topic relevance, Gemini visual review of the image itself, safe-content review, successful image decoding, and durable Supabase storage. Visual review rejects nudity, sexualized/revealing imagery, swimwear/underwear, graphic gore, hateful/extremist symbols, generic stock photos, unrelated screenshots, logos and application-icon collages. The review also verifies that the visible content specifically matches the story rather than merely its broad section. Category-level photo fallback has been removed. If no image passes every gate, the site uses its local article-title/category SVG art or a Gemini-generated editorial illustration that is itself visually reviewed and labelled as AI-generated. Every approved third-party asset retains its item page, creator/credit, exact licence URL and verification timestamps.
 
 ### Providers used by the newsroom
 1. **Wikimedia Commons** — public-domain, CC0, CC BY, and CC BY-SA files. Attribution and licence links are saved for CC BY/CC BY-SA. Noncommercial and no-derivatives licences are rejected.
@@ -73,7 +73,8 @@ The image catalogue is broader than the publisher list because it searches publi
 6. **Cleveland Museum of Art Open Access** — culture-related works only; the adapter requires the specific artwork's CC0/open-access status and a verified item/image host. Its open-access terms do not make every image in its collection free to use.
 7. **Wellcome Collection** — science/culture matches only. The adapter checks the individual image location, licence identifier, licence URL, item page, and credit; items without an allowed item-level licence are rejected.
 8. **NASA Image and Video Library** — science, space, technology, and Earth/climate topics only. Explicit third-party/restricted/copyright notices are rejected; NASA's own use guidance and item provenance are retained.
-9. **Administrator-approved press-kit assets** — only if the manifest explicitly documents approval for the planned use and includes the source, credit, and licence information.
+9. **Smithsonian Open Access** — science, technology and culture records only. The adapter accepts an image only when the image media record itself has `usage.access = CC0`; CC0 metadata on the object alone is insufficient. The image must come from the official `ids.si.edu` host and retain its Smithsonian item page. The optional API key is registered separately through api.data.gov.
+10. **Administrator-approved press-kit assets** — only if the manifest explicitly documents approval for the planned use and includes the source, credit, and licence information.
 
 The code does not use Unsplash or Pexels API keys. Google News thumbnails, publisher-page thumbnails, and generic unverified image-search results are not treated as licensed re-usable photographs. If no suitable item passes the checks, the site displays a topic-matched, labelled editorial SVG illustration rather than pretending that an unrelated photograph is documentary evidence.
 
@@ -86,3 +87,6 @@ The code does not use Unsplash or Pexels API keys. Google News thumbnails, publi
 - The Met Collection API: https://metmuseum.github.io/
 - Cleveland Museum of Art Open Access API: https://www.clevelandart.org/open-access-api
 - Wellcome Collection APIs: https://api.wellcomecollection.org/
+- Smithsonian Open Access developer tools and API-key registration: https://www.si.edu/openaccess/devtools
+- Smithsonian Open Access licence and third-party-rights FAQ: https://www.si.edu/openaccess/faq
+- Data.gov API-key registration: https://api.data.gov/signup/

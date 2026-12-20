@@ -287,15 +287,20 @@ class AdminArchiveManagementTests(unittest.TestCase):
         cursor.fetchone.return_value = (1,)
         cursor.rowcount = 1
 
-        with patch.object(world_pulse, "_ensure_schema", return_value=True):
-            with patch.object(world_pulse, "_connect_db", return_value=connection):
-                with patch.object(world_pulse, "_cache_catalogued_image_bytes"):
-                    with patch.object(world_pulse, "_invalidate_db_articles_cache"):
-                        result = world_pulse._admin_store_uploaded_image(
-                            "story-photo", large_image, "Example photographer",
-                            "https://images.example/photo",
-                            "https://creativecommons.org/licenses/by/4.0/",
-                        )
+        with patch.object(world_pulse, "_admin_fetch_article_by_slug", return_value={
+            "slug": "story-photo", "category": "technology", "original_language": "en",
+            "title_en": "A technology story", "summary_en": "Source context for the story.",
+        }):
+            with patch.object(world_pulse, "_review_news_image_safety", return_value=(True, "approved")):
+                with patch.object(world_pulse, "_ensure_schema", return_value=True):
+                    with patch.object(world_pulse, "_connect_db", return_value=connection):
+                        with patch.object(world_pulse, "_cache_catalogued_image_bytes"):
+                            with patch.object(world_pulse, "_invalidate_db_articles_cache"):
+                                result = world_pulse._admin_store_uploaded_image(
+                                    "story-photo", large_image, "Example photographer",
+                                    "https://images.example/photo",
+                                    "https://creativecommons.org/licenses/by/4.0/",
+                                )
 
         self.assertEqual(result, "saved")
         connection.commit.assert_called_once()
