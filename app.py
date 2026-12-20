@@ -4698,7 +4698,10 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
                 api_key=image_api_key,
                 http_options=types.HttpOptions(
                     timeout=GEMINI_IMAGE_TIMEOUT_SECONDS * 1000,
-                    retry_options=types.HttpRetryOptions(attempts=1),
+                    retry_options=types.HttpRetryOptions(
+                        attempts=1,
+                        http_status_codes=[408, 500, 502, 503, 504],
+                    ),
                 ),
             )
             try:
