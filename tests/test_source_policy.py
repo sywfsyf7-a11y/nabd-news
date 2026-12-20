@@ -701,8 +701,10 @@ class SourcePolicyTests(unittest.TestCase):
         self.assertIn("not a line-by-line paraphrase and not a synonym swap", prompt)
         self.assertIn("rather than padding a thin on-site page", prompt)
         self.assertIn("headline and RSS excerpt", prompt)
-        self.assertIn("typically 50–100 words", prompt)
-        self.assertIn("never pad it with generic background", prompt)
+        self.assertIn("at least 45 whitespace-separated words", prompt)
+        self.assertIn("65–90 words", prompt)
+        self.assertIn("320 characters", prompt)
+        self.assertIn("rather than padding, guessing or inventing", prompt)
 
     def test_library_of_congress_image_search_accepts_only_item_level_open_rights(self):
         import io
