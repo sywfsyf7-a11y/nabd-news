@@ -171,6 +171,14 @@ class NewsQualityTests(unittest.TestCase):
         self.assertEqual(selected_queue_keys, {world_pulse._canonical_story_url(fresh["source_url"])})
 
 
+    def test_editorial_response_cooldowns_are_prompt_version_scoped(self):
+        key = world_pulse._gemini_editorial_response_cooldown_state_key("gemini-3.5-flash-lite")
+        self.assertEqual(
+            key,
+            "gemini_cooldown:gemini-3.5-flash-lite:editorial:details-floor-v2",
+        )
+
+
     def test_editorial_validation_measures_details_separately_from_summary(self):
         summary = "Officials announced the revised public program today."
         details = (
