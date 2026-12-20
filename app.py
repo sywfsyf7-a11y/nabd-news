@@ -4693,7 +4693,10 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
             eligible_key_count += 1
             client = genai.Client(
                 api_key=image_api_key,
-                http_options=types.HttpOptions(timeout=GEMINI_IMAGE_TIMEOUT_SECONDS * 1000),
+                http_options=types.HttpOptions(
+                    timeout=GEMINI_IMAGE_TIMEOUT_SECONDS * 1000,
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
             )
             try:
                 interaction = client.interactions.create(
