@@ -6196,6 +6196,41 @@ EDITORIAL_RESPONSE_SCHEMA = {
 }
 
 
+
+# Gemini's JSON Schema endpoint accepts JSON Schema keywords such as additionalProperties.
+# Keep this separate from the older OpenAPI-style response_schema above: passing
+# additionalProperties through response_schema is rejected by some Gemini SDK/API paths
+# and was causing HTTP 400 responses for every configured model.
+GEMINI_EDITORIAL_JSON_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "stories": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "index": {"type": "integer"},
+                    "title_ar": {"type": "string"},
+                    "title_en": {"type": "string"},
+                    "summary_ar": {"type": "string"},
+                    "summary_en": {"type": "string"},
+                    "content_ar": {"type": "string"},
+                    "content_en": {"type": "string"},
+                },
+                "required": [
+                    "index", "title_ar", "title_en", "summary_ar", "summary_en",
+                    "content_ar", "content_en",
+                ],
+            },
+        },
+    },
+    "required": ["stories"],
+}
+
+
+
 GROQ_EDITORIAL_RESPONSE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -6620,7 +6655,7 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
         try:
             generation_config = types.GenerateContentConfig(
                 response_mime_type="application/json",
-                response_schema=EDITORIAL_RESPONSE_SCHEMA,
+                response_json_schema=GEMINI_EDITORIAL_JSON_SCHEMA,
                 temperature=0.2,
                 max_output_tokens=8192,
             )
