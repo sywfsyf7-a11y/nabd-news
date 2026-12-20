@@ -170,6 +170,43 @@ class NewsQualityTests(unittest.TestCase):
         self.assertEqual(batch[1]["source_url"], old["source_url"])
         self.assertEqual(selected_queue_keys, {world_pulse._canonical_story_url(fresh["source_url"])})
 
+
+    def test_editorial_validation_measures_details_separately_from_summary(self):
+        summary = "Officials announced the revised public program today."
+        details = (
+            "The ministry said regional offices will publish the implementation schedule next week. "
+            "Local agencies must review existing applications and notify affected households before "
+            "the new rules take effect. Officials said the transition will include updated guidance, "
+            "a public information page, and a review process for cases that need additional support. "
+            "The ministry expects agencies to report progress during the first month and will publish "
+            "further operational details when the timetable is final."
+        )
+        fields = {
+            "title_en": "Officials announce a revised public program",
+            "summary_en": summary,
+            "content_en": summary + " " + details,
+        }
+        metrics = world_pulse._editorial_validation_diagnostics(fields, "en")
+        self.assertEqual(metrics["details_words_after_summary_removal"], len(details.split()))
+        self.assertGreaterEqual(metrics["details_chars_after_summary_removal"], 320)
+        self.assertGreaterEqual(metrics["details_words_after_summary_removal"], 45)
+        self.assertTrue(metrics["details_meet_publication_floor"])
+
+    def test_editorial_prompt_matches_publication_details_minimum(self):
+        prompt = world_pulse._build_editorial_prompt([{
+            "index": 0,
+            "category": "world",
+            "source": "Example",
+            "source_url": "https://example.test/story",
+            "headline": "A sufficiently descriptive example headline",
+            "rss_excerpt": "A source excerpt with facts for an editorial brief.",
+            "source_language": "ar",
+        }])
+        self.assertIn("45 whitespace-separated words", prompt)
+        self.assertIn("320 characters", prompt)
+        self.assertIn("never count the summary toward the details minimum", prompt)
+        self.assertIn("leave the source-language details empty", prompt)
+
     def test_publishing_tick_does_not_rewrite_headline_only_publishers(self):
         fresh = {
             "slug": "fresh-story",
