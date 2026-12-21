@@ -1732,6 +1732,13 @@ class PersistentPendingQueueTests(unittest.TestCase):
                 "source_url": f"https://example.com/pending/{index}",
                 "category": "world",
                 "original_language": "en",
+                "source_domain": "example.com",
+                "original_title": f"Publisher reports a new development in story {index}",
+                "original_summary": (
+                    "Officials said the programme will begin the next phase this week, with research teams "
+                    "reviewing the published findings, checking the submitted data, and preparing further "
+                    "details for public release after the scheduled assessment."
+                ),
                 "sequence": index,
             }
             for index in range(65)
