@@ -139,6 +139,7 @@ GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES = max(1, min(60, int(os.getenv("GEMINI_T
 GEMINI_INVALID_RESPONSE_COOLDOWN_MINUTES = max(1, min(60, int(os.getenv("GEMINI_INVALID_RESPONSE_COOLDOWN_MINUTES", "5"))))
 GEMINI_IMAGE_TIMEOUT_SECONDS = max(8, min(60, int(os.getenv("GEMINI_IMAGE_TIMEOUT_SECONDS", "15"))))
 MAX_GEMINI_IMAGE_KEY_ATTEMPTS_PER_STORY = max(1, min(6, int(os.getenv("MAX_GEMINI_IMAGE_KEY_ATTEMPTS_PER_STORY", "2"))))
+MAX_GEMINI_IMAGE_RATE_LIMIT_FAILOVER_ATTEMPTS_PER_STORY = max(1, min(6, int(os.getenv("MAX_GEMINI_IMAGE_RATE_LIMIT_FAILOVER_ATTEMPTS_PER_STORY", "6"))))
 GEMINI_AUTH_ERROR_COOLDOWN_MINUTES = max(15, min(240, int(os.getenv("GEMINI_AUTH_ERROR_COOLDOWN_MINUTES", "60"))))
 GEMINI_TIMEOUT_SECONDS = max(8, min(45, int(os.getenv("GEMINI_TIMEOUT_SECONDS", "20"))))
 # Six bounded credential attempts are available for a refresh. A successful key stops
@@ -4746,6 +4747,8 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
         last_rate_limit_error = None
         eligible_key_count = 0
         image_key_attempts = 0
+        image_rate_limit_failover_active = False
+        image_rate_limit_failover_attempts = 0
         image_model_cooldown_name = f"image:{GEMINI_IMAGE_MODEL}"
         for key_index, image_api_key in enumerate(image_api_keys):
             key_cooldown, key_cooldown_reason = _shared_gemini_cooldown_remaining(
@@ -4757,7 +4760,14 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
                     key_index + 1, len(image_api_keys), key_cooldown_reason, key_cooldown,
                 )
                 continue
-            if image_key_attempts >= MAX_GEMINI_IMAGE_KEY_ATTEMPTS_PER_STORY:
+            if image_rate_limit_failover_active:
+                if image_rate_limit_failover_attempts >= MAX_GEMINI_IMAGE_RATE_LIMIT_FAILOVER_ATTEMPTS_PER_STORY:
+                    logger.info(
+                        "Gemini image rate-limit failover budget reached: attempts=%d max=%d; keeping the local editorial fallback",
+                        image_rate_limit_failover_attempts, MAX_GEMINI_IMAGE_RATE_LIMIT_FAILOVER_ATTEMPTS_PER_STORY,
+                    )
+                    break
+            elif image_key_attempts >= MAX_GEMINI_IMAGE_KEY_ATTEMPTS_PER_STORY:
                 logger.info(
                     "Gemini image key-attempt budget reached: attempts=%d max=%d; keeping the local editorial fallback",
                     image_key_attempts, MAX_GEMINI_IMAGE_KEY_ATTEMPTS_PER_STORY,
@@ -4790,13 +4800,16 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
             except Exception as image_exc:
                 if _is_gemini_rate_limit_error(image_exc):
                     last_rate_limit_error = image_exc
+                    image_rate_limit_failover_active = True
+                    image_rate_limit_failover_attempts += 1
                     _persist_shared_gemini_cooldown(
                         "rate_limited_429",
                         state_key=_gemini_key_cooldown_state_key(image_model_cooldown_name, image_api_key),
                     )
                     logger.warning(
-                        "Gemini image credential rate-limited; trying the next independent account (%d/%d)",
-                        key_index + 1, len(image_api_keys),
+                        "Gemini image credential rate-limited; trying the next independent account (%d/%d, rate_limit_attempt=%d/%d)",
+                        key_index + 1, len(image_api_keys), image_rate_limit_failover_attempts,
+                        MAX_GEMINI_IMAGE_RATE_LIMIT_FAILOVER_ATTEMPTS_PER_STORY,
                     )
                     if key_index < len(image_api_keys) - 1:
                         continue

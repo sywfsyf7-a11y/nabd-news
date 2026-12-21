@@ -76,6 +76,8 @@ services:
         value: "15"
       - key: MAX_GEMINI_IMAGE_KEY_ATTEMPTS_PER_STORY
         value: "2"
+      - key: MAX_GEMINI_IMAGE_RATE_LIMIT_FAILOVER_ATTEMPTS_PER_STORY
+        value: "6"
       - key: GEMINI_IMAGE_REVIEW_TIMEOUT_SECONDS
         value: "18"
       - key: IMAGE_ENRICHMENT_BATCH_TIMEOUT_SECONDS
