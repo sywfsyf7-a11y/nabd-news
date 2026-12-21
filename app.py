@@ -7632,12 +7632,21 @@ def _clean_pending_news_queue(
     """Remove invalid/already-published duplicates without trimming pending queue items."""
     cleaned: list[dict[str, Any]] = []
     seen = set(known_keys)
+    unpublishable = 0
     for item in queue_items:
         key = _canonical_story_url(item.get("source_url"))
         if not key or key in seen:
             continue
+        if not _rss_candidate_is_queueable(item):
+            unpublishable += 1
+            continue
         seen.add(key)
         cleaned.append(item)
+    if unpublishable:
+        logger.info(
+            "Removed thin or headline-only items from persisted RSS queue: count=%d",
+            unpublishable,
+        )
     return cleaned
 
 
