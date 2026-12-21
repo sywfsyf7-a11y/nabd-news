@@ -691,12 +691,14 @@ class SourcePolicyTests(unittest.TestCase):
                                         with patch.object(world_pulse.genai, "Client", client_factory):
                                             result = world_pulse._generate_gemini_article_image(article)
         self.assertEqual(result, {})
-        self.assertEqual(client_factory.call_count, 2)
-        self.assertEqual(fake_client.interactions.create.call_count, 2)
+        # A 429 is a fast per-account failure; try every independent account once.
+        self.assertEqual(client_factory.call_count, 6)
+        self.assertEqual(fake_client.interactions.create.call_count, 6)
         first_options = client_factory.call_args_list[0].kwargs["http_options"]
         self.assertEqual(first_options.retry_options.attempts, 1)
         self.assertNotIn(429, first_options.retry_options.http_status_codes)
         self.assertIn(504, first_options.retry_options.http_status_codes)
+        self.assertEqual(world_pulse.MAX_GEMINI_IMAGE_RATE_LIMIT_FAILOVER_ATTEMPTS_PER_STORY, 6)
 
     def test_gemini_image_generation_timeout_fits_the_bounded_image_batch(self):
         self.assertLessEqual(world_pulse.GEMINI_IMAGE_TIMEOUT_SECONDS, 15)
