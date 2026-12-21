@@ -566,7 +566,10 @@ class SourcePolicyTests(unittest.TestCase):
         self.assertEqual(reason, "approved")
         self.assertEqual(client_factory.call_count, 2)
         self.assertEqual(
-            [call.kwargs["model"] for call in client_factory.call_args_list],
+            [
+                primary_client.models.generate_content.call_args.kwargs["model"],
+                fallback_client.models.generate_content.call_args.kwargs["model"],
+            ],
             ["review-primary", "review-fallback"],
         )
 
