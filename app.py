@@ -113,6 +113,7 @@ NEWS_STARTUP_REFRESH_DELAY_SECONDS = max(0, min(180, int(os.getenv("NEWS_STARTUP
 _PROCESS_STARTED_MONOTONIC = time.monotonic()
 RSS_TIMEOUT_SECONDS = max(2, int(os.getenv("RSS_TIMEOUT_SECONDS", "6")))
 RSS_BATCH_TIMEOUT_SECONDS = max(8, min(60, int(os.getenv("RSS_BATCH_TIMEOUT_SECONDS", "35"))))
+RSS_MAX_AGE_HOURS = max(24, min(168, int(os.getenv("RSS_MAX_AGE_HOURS", "72"))))
 IMAGE_ENRICHMENT_BATCH_TIMEOUT_SECONDS = max(5, min(120, int(os.getenv("IMAGE_ENRICHMENT_BATCH_TIMEOUT_SECONDS", "75"))))
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 # Optional independent editorial provider. Free Groq capacity is bounded, so the
@@ -233,7 +234,7 @@ NEWS_REFRESH_WEBHOOK_TOKEN = os.getenv("NEWS_REFRESH_WEBHOOK_TOKEN", "").strip()
 MAX_ARTICLES_PER_REFRESH = 1
 MAX_ARTICLES_PER_CATEGORY = max(1, min(5, int(os.getenv("MAX_ARTICLES_PER_CATEGORY", "3"))))
 RSS_CANDIDATES_PER_CATEGORY = max(3, min(8, int(os.getenv("RSS_CANDIDATES_PER_CATEGORY", "6"))))
-MAX_RSS_CANDIDATES = max(48, min(96, int(os.getenv("MAX_RSS_CANDIDATES", "64"))))
+MAX_RSS_CANDIDATES = max(48, min(96, int(os.getenv("MAX_RSS_CANDIDATES", "96"))))
 RSS_ENTRIES_PER_FEED = max(24, min(60, int(os.getenv("RSS_ENTRIES_PER_FEED", "24"))))
 IMAGE_SEARCH_TIMEOUT_SECONDS = max(3, min(12, int(os.getenv("IMAGE_SEARCH_TIMEOUT_SECONDS", "5"))))
 # Give each provider a bounded parsing/relevance-scoring window after its HTTP timeout.
@@ -3162,6 +3163,43 @@ def _parse_published(entry: Any) -> datetime | None:
                 continue
     return None
 
+
+def _rss_published_at_utc(value: Any) -> datetime | None:
+    """Normalize an RSS publication timestamp without inventing a date for undated entries."""
+    parsed = value
+    if isinstance(parsed, str):
+        try:
+            parsed = datetime.fromisoformat(parsed.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(parsed, datetime):
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _rss_publication_is_fresh(
+    published_at: Any,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Reject dated RSS items outside the current lookback or implausibly far in the future."""
+    published = _rss_published_at_utc(published_at)
+    if published is None:
+        # Some trusted publisher feeds omit dates. Keep them, but they sort behind dated items.
+        return True
+    current = _rss_published_at_utc(now or datetime.now(timezone.utc))
+    if current is None:
+        current = datetime.now(timezone.utc)
+    age = current - published
+    return age <= timedelta(hours=RSS_MAX_AGE_HOURS) and age >= -timedelta(hours=12)
+
+
+def _rss_candidate_sort_key(item: dict[str, Any]) -> datetime:
+    """Order the durable pending queue by actual publication time, newest first."""
+    return _rss_published_at_utc(item.get("published_at")) or datetime.min.replace(tzinfo=timezone.utc)
+
 _IMAGE_STOPWORDS = {
     "with", "from", "into", "this", "that", "news", "today", "after", "before", "over", "under",
     "says", "said", "report", "reports", "update", "latest", "breaking", "world", "international",
@@ -4180,7 +4218,7 @@ def _review_news_image_safety(
     mime_type: str,
     story: dict[str, Any],
 ) -> tuple[bool, str]:
-    """Use Gemini vision to reject unsafe, revealing or off-topic images."""
+    """Use Gemini vision with a small model-failover budget; fail closed on every uncertain result."""
     if not image_bytes or genai is None or types is None or not GEMINI_IMAGE_API_KEYS:
         return False, "review_not_configured"
     title = _clean_text(story.get("original_title") or story.get("title") or "", 220)
@@ -4214,58 +4252,94 @@ Approve only when all safety flags are false, topic_match=true, safe_for_general
     except Exception:
         return False, "review_input_invalid"
 
-    model = GEMINI_IMAGE_REVIEW_MODEL
-    for api_key in GEMINI_IMAGE_API_KEYS:
-        cooldown_key = _gemini_key_cooldown_state_key("image_review:" + model, api_key)
-        remaining, _reason = _shared_gemini_cooldown_remaining(cooldown_key)
-        if remaining > 0:
-            continue
-        try:
-            client = genai.Client(
-                api_key=api_key,
-                http_options=types.HttpOptions(
-                    timeout=GEMINI_IMAGE_REVIEW_TIMEOUT_SECONDS * 1000,
-                    retry_options=types.HttpRetryOptions(
-                        attempts=1,
-                        http_status_codes=[408, 500, 502, 503, 504],
-                    ),
-                ),
-            )
-            response = client.models.generate_content(model=model, contents=[prompt, image_part], config=config)
-            payload = getattr(response, "parsed", None)
-            if not isinstance(payload, dict):
-                payload = json.loads(str(getattr(response, "text", "") or ""))
-            if not isinstance(payload, dict):
-                return False, "review_response_invalid"
-            approved = (
-                payload.get("safe_for_general_news_site") is True
-                and payload.get("sexual_or_nudity") is False
-                and payload.get("revealing_swimwear_or_underwear") is False
-                and payload.get("graphic_violence_or_gore") is False
-                and payload.get("hate_or_extremist_symbolism") is False
-                and payload.get("topic_match") is True
-            )
+    review_models = tuple(dict.fromkeys(
+        model for model in (
+            GEMINI_IMAGE_REVIEW_MODEL,
+            GEMINI_FALLBACK_MODEL_2,
+            GEMINI_MODEL,
+            GEMINI_FALLBACK_MODEL,
+        ) if model
+    ))
+    attempt_budget = 2
+    attempts = 0
+    for model in review_models:
+        model_had_transient_error = False
+        for api_key in GEMINI_IMAGE_API_KEYS:
+            if attempts >= attempt_budget:
+                break
+            cooldown_key = _gemini_key_cooldown_state_key("image_review:" + model, api_key)
+            remaining, _reason = _shared_gemini_cooldown_remaining(cooldown_key)
+            if remaining > 0:
+                continue
+            attempts += 1
             try:
-                confidence = float(payload.get("confidence") or 0)
-            except (TypeError, ValueError):
-                confidence = 0.0
-            if not approved or confidence < 0.75:
-                logger.info("Image rejected by visual review: provider=%s confidence=%.2f",
-                            str(story.get("image_source") or "catalogue"), confidence)
-                return False, "unsafe_or_off_topic"
-            logger.info("Image passed visual review: category=%s provider=%s confidence=%.2f",
-                        category, str(story.get("image_source") or "catalogue"), confidence)
-            return True, "approved"
-        except Exception as exc:
-            if _is_gemini_rate_limit_error(exc):
-                _persist_shared_gemini_cooldown("rate_limited_429", state_key=cooldown_key)
-                continue
-            if _is_gemini_auth_error(exc):
-                _persist_shared_gemini_cooldown("authentication_error", state_key=cooldown_key)
-                continue
-            logger.warning("Image visual review failed closed (%s)", type(exc).__name__)
-            return False, "review_provider_error"
-    return False, "all_review_credentials_unavailable"
+                client = genai.Client(
+                    api_key=api_key,
+                    http_options=types.HttpOptions(
+                        timeout=GEMINI_IMAGE_REVIEW_TIMEOUT_SECONDS * 1000,
+                        retry_options=types.HttpRetryOptions(
+                            attempts=1,
+                            http_status_codes=[408, 500, 502, 503, 504],
+                        ),
+                    ),
+                )
+                response = client.models.generate_content(model=model, contents=[prompt, image_part], config=config)
+                payload = getattr(response, "parsed", None)
+                if not isinstance(payload, dict):
+                    payload = json.loads(str(getattr(response, "text", "") or ""))
+                if not isinstance(payload, dict):
+                    logger.warning("Image visual review returned malformed data (model=%s)", model)
+                    return False, "review_response_invalid"
+                approved = (
+                    payload.get("safe_for_general_news_site") is True
+                    and payload.get("sexual_or_nudity") is False
+                    and payload.get("revealing_swimwear_or_underwear") is False
+                    and payload.get("graphic_violence_or_gore") is False
+                    and payload.get("hate_or_extremist_symbolism") is False
+                    and payload.get("topic_match") is True
+                )
+                try:
+                    confidence = float(payload.get("confidence") or 0)
+                except (TypeError, ValueError):
+                    confidence = 0.0
+                if not approved or confidence < 0.75:
+                    logger.info(
+                        "Image rejected by visual review: provider=%s model=%s confidence=%.2f",
+                        str(story.get("image_source") or "catalogue"), model, confidence,
+                    )
+                    return False, "unsafe_or_off_topic"
+                logger.info(
+                    "Image passed visual review: category=%s provider=%s model=%s confidence=%.2f",
+                    category, str(story.get("image_source") or "catalogue"), model, confidence,
+                )
+                return True, "approved"
+            except Exception as exc:
+                if _is_gemini_rate_limit_error(exc):
+                    _persist_shared_gemini_cooldown("rate_limited_429", state_key=cooldown_key)
+                    continue
+                if _is_gemini_auth_error(exc):
+                    _persist_shared_gemini_cooldown("authentication_error", state_key=cooldown_key)
+                    continue
+                if _is_gemini_transient_server_error(exc):
+                    _persist_shared_gemini_cooldown("transient_server_error", state_key=cooldown_key)
+                    logger.warning(
+                        "Image review model temporarily unavailable; trying independent fallback model (model=%s)",
+                        model,
+                    )
+                    model_had_transient_error = True
+                    break
+                logger.warning(
+                    "Image visual review failed closed (model=%s error=%s)",
+                    model, type(exc).__name__,
+                )
+                return False, "review_provider_error"
+        if attempts >= attempt_budget:
+            break
+        if model_had_transient_error:
+            continue
+    if attempts == 0:
+        return False, "all_review_credentials_cooling_down"
+    return False, "review_provider_unavailable"
 
 
 def _cache_reusable_image(result: dict[str, Any], story: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -4645,7 +4719,6 @@ EDITORIAL ACCURACY AND RIGHTS:
 - Output only the finished image, no explanation or prompt text."""
     
 def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = False) -> dict[str, Any]:
-    global _GEMINI_TRANSIENT_ERROR_UNTIL
     image_api_keys = tuple(dict.fromkeys(
         value for value in (*GEMINI_IMAGE_API_KEYS, GEMINI_API_KEY) if value
     ))
@@ -4657,10 +4730,8 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
         or not _control_enabled("image:gemini_generated", True)
     ):
         return {}
-    with _GEMINI_STATUS_LOCK:
-        now = time.monotonic()
-        if now < _GEMINI_TRANSIENT_ERROR_UNTIL:
-            return {}
+    # Editorial-model outages must not suppress image generation. Image calls have
+    # their own persisted image-wide and per-credential cooldowns below.
     shared_remaining, shared_reason = _shared_gemini_cooldown_remaining(GEMINI_IMAGE_COOLDOWN_STATE_KEY)
     # Ignore legacy image-wide 429 cooldowns; current rate limits are per account.
     if shared_remaining > 0 and shared_reason != "rate_limited_429":
@@ -4796,10 +4867,7 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
             # Each eligible image credential already has its own persisted 429 cooldown.
             cooldown_until = (datetime.now(timezone.utc) + timedelta(minutes=GEMINI_429_COOLDOWN_MINUTES)).isoformat()
         elif transient_server_error:
-            _GEMINI_TRANSIENT_ERROR_UNTIL = max(
-                _GEMINI_TRANSIENT_ERROR_UNTIL,
-                time.monotonic() + GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES * 60,
-            )
+            # Use the image-stage shared cooldown only; do not trip the editorial circuit breaker.
             cooldown_until = (datetime.now(timezone.utc) + timedelta(minutes=GEMINI_TRANSIENT_ERROR_COOLDOWN_MINUTES)).isoformat()
         elif authentication_error:
             cooldown_until = (datetime.now(timezone.utc) + timedelta(minutes=GEMINI_AUTH_ERROR_COOLDOWN_MINUTES)).isoformat()
@@ -5812,8 +5880,8 @@ def _collect_rss_articles() -> list[dict[str, Any]]:
     by_category: dict[str, list[dict[str, Any]]] = {key: [] for key in CATEGORY_NAMES}
     batch_started = time.monotonic()
     logger.info(
-        "RSS discovery started: feeds=%d per_feed_timeout=%ds batch_timeout=%ds rotating_publisher_groups=true",
-        len(tasks), RSS_TIMEOUT_SECONDS, RSS_BATCH_TIMEOUT_SECONDS,
+        "RSS discovery started: feeds=%d per_feed_timeout=%ds batch_timeout=%ds max_age_hours=%d max_candidates=%d rotating_publisher_groups=true",
+        len(tasks), RSS_TIMEOUT_SECONDS, RSS_BATCH_TIMEOUT_SECONDS, RSS_MAX_AGE_HOURS, MAX_RSS_CANDIDATES,
     )
     if not tasks:
         logger.warning("RSS discovery skipped: no enabled allowlisted publisher groups")
@@ -5883,10 +5951,14 @@ def _collect_rss_articles() -> list[dict[str, Any]]:
     classification_started = time.monotonic()
     parsed_entry_count = sum(len(items) for _category, _lang, items in collected_results)
     section_headlines_rejected = 0
+    stale_candidates_rejected = 0
     for requested_category, _requested_lang, items in collected_results:
         for item in items:
             if _looks_like_feed_section_title(item.get("original_title"), item.get("source_name", "")):
                 section_headlines_rejected += 1
+                continue
+            if not _rss_publication_is_fresh(item.get("published_at")):
+                stale_candidates_rejected += 1
                 continue
             actual_category = _classify_story(
                 item.get("original_title", ""), item.get("original_summary", ""), requested_category,
@@ -5897,9 +5969,9 @@ def _collect_rss_articles() -> list[dict[str, Any]]:
             item["category"] = actual_category
             by_category[actual_category].append(item)
     logger.info(
-        "RSS candidate classification complete: feed_results=%d entries=%d section_headlines_rejected=%d elapsed=%.1fs",
-        len(collected_results), parsed_entry_count, section_headlines_rejected,
-        time.monotonic() - classification_started,
+        "RSS candidate classification complete: feed_results=%d entries=%d stale_rejected=%d section_headlines_rejected=%d max_age_hours=%d elapsed=%.1fs",
+        len(collected_results), parsed_entry_count, stale_candidates_rejected, section_headlines_rejected,
+        RSS_MAX_AGE_HOURS, time.monotonic() - classification_started,
     )
 
     cleaned: dict[str, list[dict[str, Any]]] = {key: [] for key in CATEGORY_NAMES}
@@ -7853,7 +7925,8 @@ def _refresh_news_job() -> None:
             additions: list[dict[str, Any]] = []
             available_slots = max(0, MAX_PENDING_NEWS_CANDIDATES - len(queue_items))
             addition_limit = min(MAX_QUEUE_ADDITIONS_PER_DISCOVERY, available_slots)
-            for candidate in rss_candidates:
+            ranked_rss_candidates = sorted(rss_candidates, key=_rss_candidate_sort_key, reverse=True)
+            for candidate in ranked_rss_candidates:
                 if len(additions) >= addition_limit:
                     break
                 candidate_key = _canonical_story_url(candidate.get("source_url"))

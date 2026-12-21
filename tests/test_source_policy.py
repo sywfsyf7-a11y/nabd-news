@@ -22,6 +22,29 @@ class SourcePolicyTests(unittest.TestCase):
         with world_pulse._DISPLAY_STORIES_CACHE_LOCK:
             world_pulse._DISPLAY_STORIES_CACHE.clear()
 
+    def test_rss_freshness_window_rejects_stale_and_implausibly_future_items(self):
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+        self.assertTrue(world_pulse._rss_publication_is_fresh(now - timedelta(hours=24), now=now))
+        self.assertTrue(world_pulse._rss_publication_is_fresh(None, now=now))
+        self.assertFalse(world_pulse._rss_publication_is_fresh(now - timedelta(hours=73), now=now))
+        self.assertFalse(world_pulse._rss_publication_is_fresh(now + timedelta(hours=13), now=now))
+        self.assertEqual(world_pulse.RSS_MAX_AGE_HOURS, 72)
+
+    def test_rss_queue_candidates_are_ranked_globally_by_newest_publication_time(self):
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+        candidates = [
+            {"category": "politics", "original_language": "ar", "published_at": now - timedelta(hours=30)},
+            {"category": "technology", "original_language": "en", "published_at": now - timedelta(minutes=8)},
+            {"category": "sports", "original_language": "ar", "published_at": now - timedelta(hours=2)},
+        ]
+        ranked = sorted(candidates, key=world_pulse._rss_candidate_sort_key, reverse=True)
+        self.assertEqual([item["category"] for item in ranked], ["technology", "sports", "politics"])
+        self.assertEqual(world_pulse.MAX_RSS_CANDIDATES, 96)
+
     def test_public_article_body_gate_requires_distinct_native_language_detail(self):
         self.assertTrue(world_pulse._editorial_body_is_substantive(VALID_AR_BODY, "ar"))
         self.assertTrue(world_pulse._editorial_body_is_substantive(VALID_EN_BODY, "en"))
@@ -503,6 +526,53 @@ class SourcePolicyTests(unittest.TestCase):
         self.assertEqual(reason, "approved")
         fake_client.models.generate_content.assert_called_once()
 
+    def test_image_safety_reviewer_uses_a_fallback_model_after_primary_503(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        approved_payload = {
+            "safe_for_general_news_site": True,
+            "sexual_or_nudity": False,
+            "revealing_swimwear_or_underwear": False,
+            "graphic_violence_or_gore": False,
+            "hate_or_extremist_symbolism": False,
+            "topic_match": True,
+            "visual_summary": "A satellite and solar panels in orbit.",
+            "confidence": 0.91,
+        }
+        primary_client = MagicMock()
+        primary_client.models.generate_content.side_effect = RuntimeError("503 Service Unavailable")
+        fallback_client = MagicMock()
+        fallback_client.models.generate_content.return_value = SimpleNamespace(parsed=approved_payload)
+        client_factory = MagicMock(side_effect=[primary_client, fallback_client])
+        story = {
+            "category": "science",
+            "original_language": "en",
+            "original_title": "A new Earth-observation satellite enters orbit",
+            "original_summary": "The mission will collect climate and ocean data.",
+        }
+        with patch.object(world_pulse, "GEMINI_IMAGE_API_KEYS", ("key-one", "key-two")):
+            with patch.object(world_pulse, "GEMINI_IMAGE_REVIEW_MODEL", "review-primary"):
+                with patch.object(world_pulse, "GEMINI_FALLBACK_MODEL_2", "review-fallback"):
+                    with patch.object(world_pulse, "GEMINI_MODEL", "review-other"):
+                        with patch.object(world_pulse, "GEMINI_FALLBACK_MODEL", "review-other"):
+                            with patch.object(world_pulse, "_shared_gemini_cooldown_remaining", return_value=(0, "")):
+                                with patch.object(world_pulse, "_persist_shared_gemini_cooldown", return_value=True):
+                                    with patch.object(world_pulse.genai, "Client", client_factory):
+                                        approved, reason = world_pulse._review_news_image_safety(
+                                            b"test-image-bytes", "image/jpeg", story
+                                        )
+        self.assertTrue(approved)
+        self.assertEqual(reason, "approved")
+        self.assertEqual(client_factory.call_count, 2)
+        self.assertEqual(
+            [
+                primary_client.models.generate_content.call_args.kwargs["model"],
+                fallback_client.models.generate_content.call_args.kwargs["model"],
+            ],
+            ["review-primary", "review-fallback"],
+        )
+
     def test_image_safety_reviewer_rejects_swimwear_and_off_topic_images(self):
         from types import SimpleNamespace
         from unittest.mock import MagicMock, patch
@@ -677,7 +747,11 @@ class SourcePolicyTests(unittest.TestCase):
                     with patch.object(world_pulse, "_control_enabled", return_value=True):
                         with patch.object(world_pulse, "_review_news_image_safety", return_value=(True, "approved")):
                             with patch.object(world_pulse, "_store_gemini_generated_image", return_value="b" * 32) as store:
-                                result = world_pulse._generate_gemini_article_image(article)
+                                with patch.object(
+                                    world_pulse, "_GEMINI_TRANSIENT_ERROR_UNTIL",
+                                    world_pulse.time.monotonic() + 600,
+                                ):
+                                    result = world_pulse._generate_gemini_article_image(article)
 
         self.assertEqual(result["image_source"], "gemini_generated")
         self.assertEqual(result["image_url"], "/media/generated/" + "b" * 32)

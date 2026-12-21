@@ -522,7 +522,7 @@ class SiteExperienceTests(unittest.TestCase):
             "content_ar": "",
             "image_url": "",
             "image_source": "none",
-            "published_at": datetime(2026, 10, 15, tzinfo=timezone.utc),
+            "published_at": datetime.now(timezone.utc) - timedelta(hours=1),
         }
 
         story = world_pulse._normalise_story(row, "en")
@@ -773,7 +773,7 @@ class SiteExperienceTests(unittest.TestCase):
             "original_language": "en",
             "source_domain": "example.com",
             "source_name": "Example",
-            "published_at": datetime(2026, 10, 15, tzinfo=timezone.utc),
+            "published_at": datetime.now(timezone.utc) - timedelta(hours=1),
         }
 
         class FakeFuture:
