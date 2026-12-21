@@ -72,6 +72,37 @@ class SourcePolicyTests(unittest.TestCase):
         self.assertEqual([item["category"] for item in ranked], ["technology", "sports", "politics"])
         self.assertEqual(world_pulse.MAX_RSS_CANDIDATES, 96)
 
+    def test_persisted_news_queue_prunes_unpublishable_legacy_items(self):
+        valid = {
+            "source_url": "https://example.com/story-valid",
+            "source_domain": "example.com",
+            "original_language": "en",
+            "original_title": "Agency announces the next research phase",
+            "original_summary": (
+                "Officials said the agency will begin the next phase of the programme this week, "
+                "with research teams reviewing the published findings, checking the submitted data, "
+                "and preparing further details for public release after the scheduled assessment."
+            ),
+        }
+        thin = {
+            "source_url": "https://example.com/story-thin",
+            "source_domain": "example.com",
+            "original_language": "en",
+            "original_title": "Short update announced",
+            "original_summary": "A brief update was announced.",
+        }
+        headline_only = dict(
+            valid,
+            source_url="https://example.com/story-headline-only",
+            headline_only=True,
+        )
+        duplicate = dict(valid, source_url="https://example.com/story-known")
+        cleaned = world_pulse._clean_pending_news_queue(
+            [thin, headline_only, duplicate, valid],
+            {world_pulse._canonical_story_url(duplicate["source_url"])},
+        )
+        self.assertEqual([item["source_url"] for item in cleaned], [valid["source_url"]])
+
     def test_public_article_body_gate_requires_distinct_native_language_detail(self):
         self.assertTrue(world_pulse._editorial_body_is_substantive(VALID_AR_BODY, "ar"))
         self.assertTrue(world_pulse._editorial_body_is_substantive(VALID_EN_BODY, "en"))
