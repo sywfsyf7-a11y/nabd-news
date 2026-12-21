@@ -51,7 +51,9 @@ services:
       - key: MAX_QUEUE_ADDITIONS_PER_DISCOVERY
         value: "3"
       - key: MAX_RSS_CANDIDATES
-        value: "64"
+        value: "96"
+      - key: RSS_MAX_AGE_HOURS
+        value: "72"
       - key: RSS_CANDIDATES_PER_CATEGORY
         value: "6"
       - key: RSS_BATCH_TIMEOUT_SECONDS
