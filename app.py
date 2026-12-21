@@ -3212,9 +3212,9 @@ _IMAGE_STOPWORDS = {
 def _image_tokens(value: str) -> set[str]:
     return {t.casefold() for t in re.findall(r"[\w\u0600-\u06ff]{3,}", value or "") if t.casefold() not in _IMAGE_STOPWORDS}
 
-# A photo must match the reported story, not merely the broad news section.
-# If none passes, use local editorial art or a reviewed Gemini illustration.
-MIN_IMAGE_RELEVANCE_SCORE = 0.58
+# Metadata relevance is a pre-filter only. Candidates above this floor still require
+# a separate Gemini vision review of the actual pixels before any image is stored or shown.
+MIN_IMAGE_RELEVANCE_SCORE = 0.35
 
 
 def _image_match_score(title: str, description: str) -> float:
@@ -6138,6 +6138,23 @@ def _has_publishable_source_excerpt(raw: dict[str, Any]) -> bool:
     ))
 
 
+def _rss_candidate_is_queueable(raw: dict[str, Any]) -> bool:
+    """Queue only normal publisher items with enough source text for a useful article page."""
+    if not isinstance(raw, dict):
+        return False
+    source_domain = str(raw.get("source_domain") or "")
+    if bool(raw.get("headline_only")) or _is_headline_only_domain(source_domain):
+        return False
+    title = str(raw.get("original_title") or "")
+    excerpt = _excerpt_without_headline(title, raw.get("original_summary") or "")
+    if not _has_publishable_source_excerpt(raw):
+        return False
+    tokens = _editorial_text_key(excerpt).split()
+    # A title and a one-line feed teaser are not enough to create a substantive story.
+    # Keep such links out of the publication queue and let the next RSS item compete.
+    return len(excerpt) >= 120 and len(tokens) >= 18 and len(set(tokens)) >= 14
+
+
 def _base_article(raw: dict[str, Any]) -> dict[str, Any]:
     title = raw.get("original_title", "").strip()
     source_url = str(raw.get("source_url") or "").strip()
@@ -7936,6 +7953,7 @@ def _refresh_news_job() -> None:
                 for item in queue_items if item.get("source_url")
             }
             additions: list[dict[str, Any]] = []
+            unpublishable_candidates_rejected = 0
             available_slots = max(0, MAX_PENDING_NEWS_CANDIDATES - len(queue_items))
             addition_limit = min(MAX_QUEUE_ADDITIONS_PER_DISCOVERY, available_slots)
             ranked_rss_candidates = sorted(rss_candidates, key=_rss_candidate_sort_key, reverse=True)
@@ -7965,6 +7983,9 @@ def _refresh_news_job() -> None:
                 key = _canonical_story_url(candidate.get("source_url"))
                 if not key or key in known_keys or key in queued_keys:
                     continue
+                if not _rss_candidate_is_queueable(candidate):
+                    unpublishable_candidates_rejected += 1
+                    continue
                 queued_keys.add(key)
                 additions.append(candidate)
 
@@ -7980,8 +8001,9 @@ def _refresh_news_job() -> None:
                 logger.error("News refresh stopped because the persistent RSS queue could not be saved")
                 return
             logger.info(
-                "Persistent RSS queue refreshed: fetched=%d added=%d queued=%d discovery_interval_minutes=%d",
-                len(rss_candidates), len(additions), len(queue_items), NEWS_DISCOVERY_REFRESH_MINUTES,
+                "Persistent RSS queue refreshed: fetched=%d added=%d unpublishable_rejected=%d queued=%d discovery_interval_minutes=%d",
+                len(rss_candidates), len(additions), unpublishable_candidates_rejected,
+                len(queue_items), NEWS_DISCOVERY_REFRESH_MINUTES,
             )
 
         known_urls = {str(row.get("source_url", "")) for row in database_rows if row.get("source_url")}

@@ -244,32 +244,35 @@ class NewsQualityTests(unittest.TestCase):
         self.assertEqual(world_pulse.MAX_ARTICLES_PER_REFRESH, 1)
         self.assertEqual(world_pulse.MAX_QUEUE_ADDITIONS_PER_DISCOVERY, 3)
 
-    def test_borderline_image_relevance_is_rejected_to_prevent_misleading_photos(self):
+    def test_moderate_metadata_match_is_sent_to_vision_but_never_displayed_unreviewed(self):
         candidate = {
             "image_url": "https://images.example.test/loosely-related.jpg",
             "image_source": "wikimedia_relevant",
             "_image_relevance_score": 0.383,
             "_image_relevance_evidence": "Iran oil story with a generic portrait",
+            "image_title": "A loosely related maritime news photograph",
             "image_credit": "Example contributor",
             "image_credit_url": "https://commons.wikimedia.org/wiki/Example",
             "image_provider_url": "https://commons.wikimedia.org/wiki/Example",
             "image_license_url": "https://creativecommons.org/licenses/by/4.0/",
         }
         with patch.object(world_pulse, "_image_search_query_variants", return_value=["Iran oil tanker blockade naval crisis"]):
-            with patch.object(world_pulse, "_category_image_search_query", return_value=""):
-                with patch.object(world_pulse, "_image_search_query", return_value="Iran oil tanker blockade naval crisis"):
-                    with patch.object(world_pulse, "_english_image_anchor_query", return_value=""):
-                        with patch.object(world_pulse, "_search_any_reusable_image", return_value=candidate):
-                            with patch.object(world_pulse, "_image_match_score", return_value=0.383):
-                                result = world_pulse._search_article_image_with_variants(
-                                    "Iran oil tanker blockade naval crisis",
-                                    "A report about a maritime oil disruption.",
-                                    "en",
-                                    "world",
-                                )
+            with patch.object(world_pulse, "_image_search_query", return_value="Iran oil tanker blockade naval crisis"):
+                with patch.object(world_pulse, "_english_image_anchor_query", return_value=""):
+                    with patch.object(world_pulse, "_search_any_reusable_image", return_value=candidate):
+                        with patch.object(world_pulse, "_image_match_score", return_value=0.383):
+                            result = world_pulse._search_article_image_with_variants(
+                                "Iran oil tanker blockade naval crisis",
+                                "A report about a maritime oil disruption.",
+                                "en",
+                                "world",
+                            )
 
-        self.assertEqual(result, {})
-        self.assertEqual(world_pulse.MIN_IMAGE_RELEVANCE_SCORE, 0.58)
+        self.assertEqual(result["image_source"], "wikimedia_relevant")
+        self.assertTrue(result["image_relevance_verified"])
+        self.assertFalse(result["image_safety_reviewed"])
+        self.assertFalse(world_pulse._image_license_verified(result))
+        self.assertEqual(world_pulse.MIN_IMAGE_RELEVANCE_SCORE, 0.35)
 
 
     def test_gemini_editorial_generation_uses_json_schema_contract(self):

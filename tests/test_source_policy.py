@@ -32,6 +32,33 @@ class SourcePolicyTests(unittest.TestCase):
         self.assertFalse(world_pulse._rss_publication_is_fresh(now + timedelta(hours=13), now=now))
         self.assertEqual(world_pulse.RSS_MAX_AGE_HOURS, 72)
 
+    def test_rss_queue_rejects_thin_and_headline_only_items(self):
+        base = {
+            "source_domain": "example.com",
+            "original_language": "en",
+            "original_title": "Agency confirms next phase of the research programme",
+        }
+        self.assertFalse(world_pulse._rss_candidate_is_queueable(dict(base, original_summary="")))
+        self.assertFalse(world_pulse._rss_candidate_is_queueable(dict(
+            base,
+            headline_only=True,
+            original_summary="Officials announced the programme and linked to the source report.",
+        )))
+        self.assertFalse(world_pulse._rss_candidate_is_queueable(dict(
+            base,
+            original_summary="A brief update was announced.",
+        )))
+
+        detailed_excerpt = (
+            "Officials said the agency will begin the next phase of the programme this week, "
+            "with research teams reviewing the published findings, checking the submitted data, "
+            "and preparing further details for public release after the scheduled assessment."
+        )
+        self.assertTrue(world_pulse._rss_candidate_is_queueable(dict(
+            base,
+            original_summary=detailed_excerpt,
+        )))
+
     def test_rss_queue_candidates_are_ranked_globally_by_newest_publication_time(self):
         from datetime import datetime, timedelta, timezone
 
