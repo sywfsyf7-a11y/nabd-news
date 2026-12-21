@@ -4806,10 +4806,11 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
                         "rate_limited_429",
                         state_key=_gemini_key_cooldown_state_key(image_model_cooldown_name, image_api_key),
                     )
+                    quota_diagnostic = _gemini_quota_diagnostic(image_exc)
                     logger.warning(
-                        "Gemini image credential rate-limited; trying the next independent account (%d/%d, rate_limit_attempt=%d/%d)",
+                        "Gemini image credential rate-limited; trying the next independent account (%d/%d, rate_limit_attempt=%d/%d, %s)",
                         key_index + 1, len(image_api_keys), image_rate_limit_failover_attempts,
-                        MAX_GEMINI_IMAGE_RATE_LIMIT_FAILOVER_ATTEMPTS_PER_STORY,
+                        MAX_GEMINI_IMAGE_RATE_LIMIT_FAILOVER_ATTEMPTS_PER_STORY, quota_diagnostic,
                     )
                     if key_index < len(image_api_keys) - 1:
                         continue
@@ -4885,12 +4886,13 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
         elif authentication_error:
             cooldown_until = (datetime.now(timezone.utc) + timedelta(minutes=GEMINI_AUTH_ERROR_COOLDOWN_MINUTES)).isoformat()
         logger.warning(
-            "Gemini image generation failed (model=%s error=%s status=%s code=%s configured_keys=%d)",
+            "Gemini image generation failed (model=%s error=%s status=%s code=%s configured_keys=%d quota=%s)",
             GEMINI_IMAGE_MODEL,
             type(exc).__name__,
             getattr(exc, "status_code", None) or "unknown",
             getattr(exc, "code", None) or "unknown",
             len(image_api_keys),
+            _gemini_quota_diagnostic(exc) if rate_limited else "not_applicable",
         )
         with _GEMINI_STATUS_LOCK:
             _LAST_GEMINI_ERROR.update({
@@ -6374,6 +6376,50 @@ Strict editorial rules:
 - The details section must add distinct, source-supported facts beyond the headline and summary where the excerpt permits. If only one verifiable fact is available, make that limitation clear instead of artificially expanding the article. The original publisher URL must remain visible as the source.
 
 Stories to edit: {json.dumps(payload, ensure_ascii=False)}'''
+
+
+def _gemini_quota_diagnostic(exc: Exception) -> str:
+    """Extract only non-secret quota metadata from the SDK error response for operator logs."""
+    details = getattr(exc, "details", None)
+    if not isinstance(details, dict):
+        response_json = getattr(exc, "response_json", None)
+        details = response_json if isinstance(response_json, dict) else {}
+    root = details.get("error") if isinstance(details.get("error"), dict) else details
+    blocks = root.get("details") if isinstance(root, dict) else []
+    if not isinstance(blocks, list):
+        blocks = []
+    for block in blocks:
+        if not isinstance(block, dict) or "QuotaFailure" not in str(block.get("@type") or ""):
+            continue
+        violations = block.get("violations") or []
+        if not isinstance(violations, list):
+            continue
+        fields = []
+        for violation in violations[:3]:
+            if not isinstance(violation, dict):
+                continue
+            dimensions = violation.get("quotaDimensions") or {}
+            if not isinstance(dimensions, dict):
+                dimensions = {}
+            # Whitelist quota metadata only. Never log API keys, project IDs, or full error bodies.
+            values = {
+                "metric": violation.get("quotaMetric"),
+                "quota_id": violation.get("quotaId"),
+                "limit": violation.get("quotaValue"),
+                "model": dimensions.get("model"),
+                "location": dimensions.get("location"),
+            }
+            safe = []
+            for name, value in values.items():
+                if value is None:
+                    continue
+                cleaned = re.sub(r"[^A-Za-z0-9_.:/=-]", "_", str(value))[:120]
+                safe.append(f"{name}={cleaned}")
+            if safe:
+                fields.append(",".join(safe))
+        if fields:
+            return "quota_violation[" + ";".join(fields) + "]"
+    return "quota_details=unavailable"
 
 
 def _is_gemini_rate_limit_error(exc: Exception) -> bool:

@@ -551,6 +551,44 @@ class SourcePolicyTests(unittest.TestCase):
 
 
 
+    def test_gemini_quota_diagnostic_extracts_only_safe_quota_fields(self):
+        from types import SimpleNamespace
+
+        error = SimpleNamespace(details={
+            "error": {
+                "code": 429,
+                "status": "RESOURCE_EXHAUSTED",
+                "message": "Quota exceeded",
+                "details": [{
+                    "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                    "violations": [{
+                        "quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+                        "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+                        "quotaValue": "0",
+                        "quotaDimensions": {"model": "gemini-nano-banana-2.1", "location": "global"},
+                    }],
+                }],
+            },
+        })
+        result = world_pulse._gemini_quota_diagnostic(error)
+        self.assertIn("quota_id=GenerateRequestsPerDayPerProjectPerModel-FreeTier", result)
+        self.assertIn("limit=0", result)
+        self.assertIn("model=gemini-nano-banana-2.1", result)
+        self.assertNotIn("api_key", result.casefold())
+        self.assertNotIn("project_id", result.casefold())
+
+    def test_gemini_quota_diagnostic_does_not_log_full_error_body(self):
+        from types import SimpleNamespace
+
+        result = world_pulse._gemini_quota_diagnostic(SimpleNamespace(details={
+            "error": {
+                "message": "The API key is secret-do-not-log",
+                "details": [],
+            }
+        }))
+        self.assertEqual(result, "quota_details=unavailable")
+        self.assertNotIn("secret-do-not-log", result)
+
     def test_image_safety_reviewer_accepts_only_safe_and_story_matched_images(self):
         from types import SimpleNamespace
         from unittest.mock import MagicMock, patch
