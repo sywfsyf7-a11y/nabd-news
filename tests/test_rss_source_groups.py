@@ -254,6 +254,46 @@ class RSSPublisherGroupTests(unittest.TestCase):
         self.assertEqual(en_keys, {world_pulse._canonical_story_url("https://example.com/en-first")})
 
 
+    def test_queue_discovery_prefers_the_underrepresented_language(self):
+        lanes = {
+            "ar": [{"id": "ar-1"}, {"id": "ar-2"}],
+            "en": [{"id": "en-1"}, {"id": "en-2"}],
+        }
+        counts = {"ar": 5, "en": 0}
+        selected = []
+        preference = "ar"
+        for _ in range(2):
+            language = world_pulse._next_news_queue_language(lanes, counts, preference)
+            selected.append(language)
+            lanes[language].pop(0)
+            counts[language] += 1
+            preference = "en" if language == "ar" else "ar"
+        self.assertEqual(selected, ["en", "en"])
+
+    def test_queue_discovery_alternates_languages_when_backlogs_are_tied(self):
+        lanes = {
+            "ar": [{"id": "ar-1"}, {"id": "ar-2"}],
+            "en": [{"id": "en-1"}, {"id": "en-2"}],
+        }
+        counts = {"ar": 0, "en": 0}
+        selected = []
+        preference = "en"
+        for _ in range(3):
+            language = world_pulse._next_news_queue_language(lanes, counts, preference)
+            selected.append(language)
+            lanes[language].pop(0)
+            counts[language] += 1
+            preference = "en" if language == "ar" else "ar"
+        self.assertEqual(selected, ["en", "ar", "en"])
+
+    def test_queue_discovery_falls_back_when_only_one_language_has_candidates(self):
+        lanes = {"ar": [{"id": "ar-1"}], "en": []}
+        self.assertEqual(
+            world_pulse._next_news_queue_language(lanes, {"ar": 0, "en": 9}, "en"),
+            "ar",
+        )
+
+
 class RSSDeadlineSeparationTests(unittest.TestCase):
     def test_ready_feed_results_are_not_lost_to_classification_time(self):
         now = datetime.now(timezone.utc)

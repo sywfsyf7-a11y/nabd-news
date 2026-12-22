@@ -2777,8 +2777,12 @@ def _db_update_article_images(articles: list[dict[str, Any]]) -> int:
     finally:
         _release_db_connection(conn)
 
-def _backfill_missing_article_images(limit: int = 6) -> int:
-    """Repair missing photos and re-check stale image matches in small batches."""
+def _backfill_missing_article_images(
+    limit: int = 6,
+    *,
+    allow_ai_generation: bool = False,
+) -> int:
+    """Repair missing photos from eligible catalogues without spending AI-image quota by default."""
     rows = _db_fetch_articles_needing_images(limit)
     if not rows:
         return 0
@@ -2792,7 +2796,7 @@ def _backfill_missing_article_images(limit: int = 6) -> int:
             image_language = "en"
         raw["image_search_title"] = row.get(f"title_{image_language}") or raw.get("original_title", "")
         raw["image_search_context"] = row.get(f"summary_{image_language}") or raw.get("original_summary", "")
-    _enrich_article_images(pending)
+    _enrich_article_images(pending, allow_ai_generation=allow_ai_generation)
     _db_update_article_images(pending)
     for raw in pending:
         if not raw.get("source_url"):
@@ -7902,6 +7906,34 @@ def _repair_legacy_source_links(limit: int = SOURCE_LINK_REPAIR_BATCH_SIZE) -> i
     return updated
 
 
+def _next_news_queue_language(
+    candidates_by_language: dict[str, list[dict[str, Any]]],
+    queued_language_counts: dict[str, int],
+    preferred_language: str,
+) -> str:
+    """Choose the least-represented available source-language lane.
+
+    Ties alternate from the language opposite the last published story. The caller
+    increments the chosen language count only after a candidate has passed all
+    URL, duplicate, and publishability checks.
+    """
+    available = [
+        lang for lang in ("ar", "en")
+        if candidates_by_language.get(lang)
+    ]
+    if not available:
+        return ""
+    lowest_count = min(int(queued_language_counts.get(lang, 0)) for lang in available)
+    least_represented = [
+        lang for lang in available
+        if int(queued_language_counts.get(lang, 0)) == lowest_count
+    ]
+    preferred = str(preferred_language or "").casefold()
+    if preferred in least_represented:
+        return preferred
+    return least_represented[0]
+
+
 def _select_news_publication_batch(
     queue_items: list[dict[str, Any]],
     *,
@@ -7989,6 +8021,16 @@ def _refresh_news_job() -> None:
 
         rss_candidates: list[dict[str, Any]] = []
         queue_items: list[dict[str, Any]] = list(queue_state.get("items") or [])
+        latest_published_row = max(
+            database_rows,
+            key=lambda row: (
+                _queue_datetime(row.get("published_at"))
+                or _queue_datetime(row.get("fetched_at"))
+                or datetime.min.replace(tzinfo=timezone.utc)
+            ),
+            default={},
+        )
+        last_published_language = str(latest_published_row.get("original_language") or "").casefold()
         discovery_due = _news_queue_discovery_due(queue_state)
         if discovery_due:
             # Discovery runs every fifteen minutes, independently of the five-minute publishing
@@ -8012,24 +8054,44 @@ def _refresh_news_job() -> None:
             available_slots = max(0, MAX_PENDING_NEWS_CANDIDATES - len(queue_items))
             addition_limit = min(MAX_QUEUE_ADDITIONS_PER_DISCOVERY, available_slots)
             ranked_rss_candidates = sorted(rss_candidates, key=_rss_candidate_sort_key, reverse=True)
+            candidates_by_language: dict[str, list[dict[str, Any]]] = {"ar": [], "en": []}
             for candidate in ranked_rss_candidates:
-                if len(additions) >= addition_limit:
+                language = str(candidate.get("original_language") or "").casefold()
+                if language in candidates_by_language:
+                    candidates_by_language[language].append(candidate)
+
+            # Discovery must not fill all three slots from whichever language happened
+            # to publish the newest headlines. Compare the existing queue's language
+            # counts, then prefer the opposite of the most recently published language
+            # when the counts are tied. A rejected candidate does not change the counts.
+            queued_language_counts = {"ar": 0, "en": 0}
+            for item in queue_items:
+                language = str(item.get("original_language") or "").casefold()
+                if language in queued_language_counts:
+                    queued_language_counts[language] += 1
+            preferred_language = "en" if last_published_language == "ar" else "ar"
+
+            while len(additions) < addition_limit:
+                language = _next_news_queue_language(
+                    candidates_by_language, queued_language_counts, preferred_language
+                )
+                if not language:
                     break
+                candidate = dict(candidates_by_language[language].pop(0))
                 candidate_key = _canonical_story_url(candidate.get("source_url"))
                 if not candidate_key or candidate_key in known_keys or candidate_key in queued_keys:
                     continue
-                candidate = dict(candidate)
                 resolved_url = _resolve_google_news_article_url(
                     str(candidate.get("source_url") or ""),
                     str(candidate.get("source_domain") or ""),
                     str(candidate.get("category") or "world"),
-                    str(candidate.get("original_language") or "en"),
+                    language,
                 )
                 if resolved_url:
                     candidate["source_url"] = resolved_url
                     candidate["source_domain"] = _source_domain_for_category(
                         str(candidate.get("category") or "world"),
-                        str(candidate.get("original_language") or "en"),
+                        language,
                         (urlparse(resolved_url).hostname or "").casefold(),
                     )
                     # The slug must correspond to the final publisher URL. Dropping it here
@@ -8043,6 +8105,8 @@ def _refresh_news_job() -> None:
                     continue
                 queued_keys.add(key)
                 additions.append(candidate)
+                queued_language_counts[language] += 1
+                preferred_language = "en" if language == "ar" else "ar"
 
             # Keep the queue FIFO. Never trim or reorder pending metadata: archived articles
             # are never deleted, and a temporarily overloaded queue must not starve old items.
@@ -8055,10 +8119,21 @@ def _refresh_news_job() -> None:
                 _LAST_REFRESH_ERROR = "Could not persist the news discovery queue; existing news remain safe and the scheduler will retry."
                 logger.error("News refresh stopped because the persistent RSS queue could not be saved")
                 return
+            added_language_counts = {"ar": 0, "en": 0}
+            final_queued_language_counts = {"ar": 0, "en": 0}
+            for item in additions:
+                language = str(item.get("original_language") or "").casefold()
+                if language in added_language_counts:
+                    added_language_counts[language] += 1
+            for item in queue_items:
+                language = str(item.get("original_language") or "").casefold()
+                if language in final_queued_language_counts:
+                    final_queued_language_counts[language] += 1
             logger.info(
-                "Persistent RSS queue refreshed: fetched=%d added=%d unpublishable_rejected=%d queued=%d discovery_interval_minutes=%d",
+                "Persistent RSS queue refreshed: fetched=%d added=%d unpublishable_rejected=%d queued=%d added_languages=%s queued_languages=%s discovery_interval_minutes=%d",
                 len(rss_candidates), len(additions), unpublishable_candidates_rejected,
-                len(queue_items), NEWS_DISCOVERY_REFRESH_MINUTES,
+                len(queue_items), added_language_counts, final_queued_language_counts,
+                NEWS_DISCOVERY_REFRESH_MINUTES,
             )
 
         known_urls = {str(row.get("source_url", "")) for row in database_rows if row.get("source_url")}
@@ -8084,16 +8159,6 @@ def _refresh_news_job() -> None:
         # is not counted as a new publication and is never selected from headline-only or
         # rights-restricted publishers. This keeps the permanent archive from starving
         # behind an always-nonempty new-story queue.
-        latest_published_row = max(
-            database_rows,
-            key=lambda row: (
-                _queue_datetime(row.get("published_at"))
-                or _queue_datetime(row.get("fetched_at"))
-                or datetime.min.replace(tzinfo=timezone.utc)
-            ),
-            default={},
-        )
-        last_published_language = str(latest_published_row.get("original_language") or "").casefold()
         raw_articles, selected_queue_keys = _select_news_publication_batch(
             queue_items, last_published_language=last_published_language
         )
@@ -8251,6 +8316,25 @@ def _refresh_news_job() -> None:
                 "Image lookup failed after news was saved (%s)",
                 type(image_exc).__name__,
             )
+
+        # New stories get first priority. At each discovery cycle, use one additional
+        # catalogue-only lookup to gradually repair missing/stale images in the archive.
+        # This avoids the previous starvation mode where a continuously non-empty news
+        # queue meant old stories were never sent through image enrichment again.
+        archive_image_repairs = 0
+        if discovery_due and IMAGE_REVALIDATION_BATCH_SIZE > 0 and MAX_IMAGE_LOOKUPS_PER_REFRESH > 0:
+            try:
+                archive_image_repairs = _backfill_missing_article_images(
+                    limit=min(IMAGE_REVALIDATION_BATCH_SIZE, MAX_IMAGE_LOOKUPS_PER_REFRESH),
+                    allow_ai_generation=False,
+                )
+                logger.info(
+                    "Archive image backfill cycle completed: reusable_images_found=%d batch_limit=%d",
+                    archive_image_repairs,
+                    min(IMAGE_REVALIDATION_BATCH_SIZE, MAX_IMAGE_LOOKUPS_PER_REFRESH),
+                )
+            except Exception as image_exc:
+                logger.warning("Archive image backfill cycle failed (%s)", type(image_exc).__name__)
 
         # Keep one bounded image pass per tick. When the editorial batch includes an old
         # archive repair, the same pass may improve its image metadata without launching

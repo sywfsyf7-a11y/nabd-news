@@ -244,6 +244,25 @@ class NewsQualityTests(unittest.TestCase):
         self.assertEqual(world_pulse.MAX_ARTICLES_PER_REFRESH, 1)
         self.assertEqual(world_pulse.MAX_QUEUE_ADDITIONS_PER_DISCOVERY, 3)
 
+    def test_scheduled_archive_image_backfill_uses_catalogues_without_gemini_generation(self):
+        row = {
+            "slug": "archive-image-repair",
+            "source_url": "https://example.test/archive-image-repair",
+            "category": "technology",
+            "source_name": "Example",
+            "source_domain": "example.test",
+            "original_language": "en",
+            "title_en": "A new semiconductor research project",
+            "summary_en": "The research team described a new semiconductor project and its next phase.",
+        }
+        with patch.object(world_pulse, "_db_fetch_articles_needing_images", return_value=[row]):
+            with patch.object(world_pulse, "_enrich_article_images") as enrich:
+                with patch.object(world_pulse, "_db_update_article_images", return_value=1):
+                    world_pulse._backfill_missing_article_images(limit=1)
+        enrich.assert_called_once()
+        self.assertFalse(enrich.call_args.kwargs["allow_ai_generation"])
+
+
     def test_moderate_metadata_match_is_sent_to_vision_but_never_displayed_unreviewed(self):
         candidate = {
             "image_url": "https://images.example.test/loosely-related.jpg",
