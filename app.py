@@ -11044,6 +11044,40 @@ def copyright_policy():
     return render_template("copyright_policy.html", notice=notice)
 
 
+
+@app.route("/pkt", methods=["GET"])
+def pkt_download_page():
+    """Public landing page for the PKT file download."""
+    return render_template("pkt_download.html")
+
+
+@app.route("/pkt/download", methods=["GET"])
+def pkt_download_file():
+    """Serve the original PKT attachment from verified binary chunks."""
+    downloads_dir = os.path.join(app.root_path, "static", "downloads", "pkt")
+    try:
+        parts = []
+        for part_number in range(1, 9):
+            part_path = os.path.join(downloads_dir, f"part-{part_number:02d}.bin")
+            with open(part_path, "rb") as file_handle:
+                parts.append(file_handle.read())
+        file_data = b"".join(parts)
+    except OSError:
+        abort(404)
+    expected_hash = "a3b73ecfd92f87297de0ea4ac0e484f3beadea39e4d4d5d92888ed17a4972be5"
+    if len(file_data) != 63817 or hashlib.sha256(file_data).hexdigest() != expected_hash:
+        abort(500)
+    return Response(
+        file_data,
+        mimetype="application/octet-stream",
+        headers={
+            "Content-Disposition": 'attachment; filename="pkt.pkt"',
+            "Content-Length": str(len(file_data)),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "public, max-age=86400",
+        },
+    )
+
 @app.errorhandler(404)
 def not_found(_error):
     return render_template("index.html", page="404", stories=[], all_story_count=0,
