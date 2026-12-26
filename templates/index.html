@@ -285,6 +285,23 @@
         </section>
       {% endif %}
 
+      <section class="mb-8" aria-label="{{ 'ملف PKT للتنزيل' if lang == 'ar' else 'PKT file download' }}">
+        <a href="{{ url_for('pkt_download_page') }}" class="group flex flex-col gap-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-soft sm:flex-row sm:items-center sm:justify-between sm:p-6">
+          <div class="flex min-w-0 items-center gap-4">
+            <span class="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-ink text-sm font-black tracking-wider text-white shadow-lg">PKT</span>
+            <span class="min-w-0">
+              <span class="mb-1 block text-xs font-extrabold uppercase tracking-[.16em] text-pulse">{{ 'ملف متاح للتنزيل' if lang == 'ar' else 'DOWNLOADABLE FILE' }}</span>
+              <span class="block text-xl font-extrabold text-ink">PKT</span>
+              <span class="mt-1 block text-sm leading-6 text-slate-500">{{ 'ملف متاح للتنزيل مباشرة من نبض نيوز.' if lang == 'ar' else 'A file available to download directly from Nabd News.' }}</span>
+            </span>
+          </div>
+          <span class="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-pulse px-5 py-3 text-sm font-bold text-white transition group-hover:bg-rose-500">
+            {{ 'عرض الملف وتنزيله' if lang == 'ar' else 'View & download' }}
+            <svg viewBox="0 0 20 20" class="h-4 w-4 {{ 'rotate-180' if lang == 'ar' else '' }}" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10h13M10 4l6 6-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+        </a>
+      </section>
+
       <section id="latest-stories" class="scroll-mt-40">
         <div class="mb-6 flex flex-wrap items-end justify-between gap-3">
           <div>
