@@ -15,6 +15,20 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: nabd-local-test-only
+          POSTGRES_DB: nabd_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d nabd_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     strategy:
       fail-fast: false
       matrix:
@@ -23,6 +37,8 @@ jobs:
     env:
       NEWS_AUTO_FETCH: "false"
       NEWS_SCHEDULER_ENABLED: "false"
+      # This service exists only inside the CI job; production URLs are never used.
+      NABD_TEST_DATABASE_URL: "postgresql://postgres:nabd-local-test-only@127.0.0.1:5432/nabd_test"
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -42,6 +58,6 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Compile Python
-        run: python -m py_compile app.py
+        run: python -m compileall -q app.py image_sources.py news_sources.py newsroom_operations.py editorial_review.py public_api_v1.py newsroom_backup.py scripts/newsroom_backup.py
       - name: Run policy and image matching tests
         run: python -m unittest discover -s tests -v

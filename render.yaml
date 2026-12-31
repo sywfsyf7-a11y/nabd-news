@@ -85,7 +85,9 @@ services:
       - key: SMITHSONIAN_API_KEY
         sync: false
       - key: GEMINI_IMAGE_GENERATION_ENABLED
-        value: "true"
+        value: "false"
+      - key: ADMIN_GEMINI_IMAGE_GENERATION_ENABLED
+        value: "false"
       - key: MAX_GEMINI_IMAGES_PER_REFRESH
         value: "1"
       - key: MAX_GEMINI_IMAGES_PER_24H

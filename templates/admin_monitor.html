@@ -41,6 +41,7 @@
     .form-row .field{flex:1;min-width:0}
     .notice{padding:12px 14px;border-radius:12px;background:#e9f8ef;color:#166534;border:1px solid #bbebcc;margin:16px 0;line-height:1.8}
     .preview{display:block;width:min(100%,440px);max-height:250px;object-fit:contain;object-position:right;background:#edf1f6;border:1px solid #e2e8f0;border-radius:12px;margin:14px 0}
+    .table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:.86rem}th,td{padding:11px 9px;border-bottom:1px solid #e2e8f0;text-align:right;vertical-align:top}th{white-space:nowrap;color:#64748b}.queue-title{max-width:340px;line-height:1.7}.stamp{direction:ltr;unicode-bidi:plaintext;font-size:.8rem}.small-button{font-size:.8rem;padding:8px 10px}
     .url{direction:ltr;text-align:left;overflow-wrap:anywhere;font-size:.84rem}
     .foot{font-size:.85rem;color:#64748b;line-height:1.8;margin:18px 2px}
     code{background:#f1f5f9;border-radius:5px;padding:2px 5px;direction:ltr;unicode-bidi:plaintext}
@@ -54,13 +55,14 @@
   <header class="top">
     <div>
       <h1>لوحة المراقبة</h1>
-      <p>نبض نيوز — حالة قاعدة البيانات، تحديث الأخبار، واختبارات الصور.</p>
+      <p>كل مرحلة من اكتشاف الخبر إلى النشر، مع سجل محفوظ وأسباب الانتظار.</p>
     </div>
     <div class="actions">
       <a class="button secondary" href="{{ url_for('admin_articles') }}">إدارة الأخبار والأرشيف</a>
       <a class="button secondary" href="{{ url_for('admin_editorial_review') }}">المراجعة والإعلانات</a>
       <a class="button secondary" href="{{ url_for('admin_audit') }}">تدقيق الأرشيف</a>
       <a class="button secondary" href="{{ url_for('admin_sources') }}">إدارة المصادر والصور</a>
+      {% if backup_available %}<a class="button secondary" href="{{ url_for('admin_backup') }}">النسخ الاحتياطي</a>{% endif %}
       <form method="post" action="{{ url_for('admin_logout') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button class="secondary" type="submit">تسجيل الخروج</button>
@@ -71,6 +73,70 @@
   {% if notice %}<div class="notice" role="status">{{ notice }}</div>{% endif %}
 
   <div class="grid">
+    <section class="card wide">
+      <h2>غرفة الأخبار الآن</h2>
+      {% if operations.available %}
+        <span class="status good">سجل التشغيل الدائم متاح</span>
+      {% else %}
+        <span class="status warn">تعذرت قراءة السجل الدائم؛ لا يعني ذلك أن الطابور فارغ</span>
+      {% endif %}
+      <div class="metrics">
+        <div class="metric"><strong>{{ operations.queue_count if operations.queue_available else '—' }}</strong><span>مواد في الانتظار</span></div>
+        <div class="metric"><strong>{{ 'محجوز' if operations.active else 'متاح' }}</strong><span>تنفيذ غرفة الأخبار</span></div>
+        <div class="metric"><strong>{{ operations.deferred|length }}</strong><span>مواد مؤجلة في العينة</span></div>
+      </div>
+      <div class="row"><span>آخر اكتشاف محفوظ</span><span class="value stamp">{{ operation_date(operations.discovered_at) }}</span></div>
+      {% if operations.active %}<div class="row"><span>العمل الجاري</span><span class="value">{{ 'استكمال الصور' if operations.active.kind == 'image_repair' else 'جلب وتحرير الأخبار' }}</span></div>{% endif %}
+      <p class="muted">يُحجز تنفيذ العمل في قاعدة البيانات؛ تتوقف النسخة التي تفقد الحجز قبل متابعة الكتابة. عدم وجود خبر جديد مؤهل لا يعني فشل الدورة. التواريخ بتوقيت {{ operation_timezone }}.</p>
+    </section>
+
+    <section class="card wide">
+      <h2>الأقسام واللغتان</h2>
+      <p class="muted">هذه الأرقام تخص الأخبار المؤهلة في نافذة الأرشيف المحملة. تاريخ المصدر يبين حداثة الخبر، ووقت الحفظ يبين متى دخل النظام أو عُدّل. لا نقيس حداثة المحتوى بتاريخ الحفظ وحده.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>القسم</th><th>اللغة</th><th>المؤهل في العينة</th><th>في الانتظار</th><th>تحرير مؤجل</th><th>أحدث تاريخ مصدر</th><th>آخر حفظ</th></tr></thead>
+        <tbody>{% for lane in operations.lanes %}<tr>
+          <td>{{ lane.category_label }}</td><td>{{ 'العربية' if lane.language == 'ar' else 'الإنجليزية' }}</td>
+          <td>{{ lane.eligible if operations.available else '—' }}</td><td>{{ lane.queued if operations.queue_available else '—' }}</td><td>{{ lane.editorial_deferred if operations.available else '—' }}</td>
+          <td class="stamp">{{ operation_date(lane.latest_source_at) }}</td><td class="stamp">{{ operation_date(lane.last_saved_at) }}</td>
+        </tr>{% endfor %}</tbody>
+      </table></div>
+    </section>
+
+    <section class="card wide">
+      <h2>سجل الدورات المحفوظ</h2>
+      <p class="muted">السجل يبقى عبر إعادة تشغيل الخدمة. «حُفظ» يشمل الإصلاحات، وقد لا يساوي عدد الأخبار الجديدة المعروضة. سجل منقطع يعني أن نسخة سابقة فقدت حجزها ولم تكمل تسجيل النهاية.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>البداية</th><th>الحالة والمرحلة</th><th>ثوانٍ</th><th>مرشحون جُلبوا</th><th>جديد مختار</th><th>حُفظ</th><th>صور مناسبة</th></tr></thead>
+        <tbody>{% for run in operations.runs %}<tr>
+          <td class="stamp">{{ operation_date(run.started_at) }}</td>
+          <td><span class="status {{ 'good' if run.status == 'success' else 'bad' if run.status == 'error' else 'warn' }}">{{ run.stage_label }}</span>{% if run.reason == 'no_eligible_story' %}<div class="muted">لم توجد مادة جديدة مؤهلة</div>{% elif run.reason == 'lease_lost' %}<div class="muted">توقف بعد فقد حجز التنفيذ</div>{% endif %}</td>
+          <td>{{ run.elapsed_seconds }}</td><td>{{ run.counts.fetched or 0 }}</td><td>{{ run.counts.selected or 0 }}</td>
+          <td>{{ run.counts.saved or 0 }}</td><td>{{ run.counts.images_found or 0 }}</td>
+        </tr>{% else %}<tr><td colspan="7">يبدأ السجل عند أول دورة تعمل بهذه النسخة.</td></tr>{% endfor %}</tbody>
+      </table></div>
+    </section>
+
+    <section class="card wide">
+      <h2>مواد تنتظر المعالجة</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>المادة</th><th>اللغة</th><th>المصدر</th><th>مدة الانتظار</th></tr></thead>
+        <tbody>{% for item in operations.queue %}<tr>
+          <td class="queue-title">{{ item.title }}</td><td>{{ 'العربية' if item.language == 'ar' else 'الإنجليزية' }}</td>
+          <td>{{ item.source }}</td><td>{{ (item.waiting_minutes|string ~ ' دقيقة') if item.waiting_minutes is not none else 'لم يسجّل وقت الإدخال في النسخة القديمة' }}</td>
+        </tr>{% else %}<tr><td colspan="4">{{ 'الطابور فارغ حاليًا.' if operations.queue_available else 'تعذرت قراءة الطابور.' }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+    </section>
+
+    {% if operations.deferred %}<section class="card wide">
+      <h2>متابعة التحرير المؤجل</h2>
+      <p class="muted">يمكن رفع تأجيل مادة واحدة بعد معالجة سبب التعثر. ستفحصها دورة النشر التالية؛ تبقى حدود Gemini وفترات تهدئة المزود نافذة.</p>
+      {% for item in operations.deferred %}<div class="row">
+        <div><a href="{{ url_for('admin_articles', edit=item.slug) }}">{{ item.title or item.slug }}</a><div class="muted stamp">{{ operation_date(item.retry_at) }}</div></div>
+        <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="retry_editorial"><input type="hidden" name="slug" value="{{ item.slug }}"><button class="secondary small-button" type="submit">إتاحة إعادة المحاولة</button></form>
+      </div>{% endfor %}
+    </section>{% endif %}
+
     <section class="card">
       <h2>قاعدة البيانات — Supabase</h2>
       {% if database.state == 'connected' %}
@@ -102,7 +168,7 @@
         <span class="status">{{ refresh.state }}</span>
       {% endif %}
       <div class="row"><span>الفاصل التلقائي</span><span class="value">{{ refresh.interval }} دقيقة</span></div>
-      <div class="row"><span>آخر بداية معروفة</span><span class="value">{{ refresh.at or 'لا توجد بيانات بعد' }}</span></div>
+      <div class="row"><span>آخر نتيجة معروفة</span><span class="value">{{ refresh.at or 'لا توجد بيانات بعد' }}</span></div>
       {% if refresh.error %}<p class="muted">ملاحظة: {{ refresh.error }}</p>{% endif %}
       <p class="muted">إذا تعطل Gemini مؤقتًا بسبب 429، يحتفظ الموقع بالعنوان والملخص الأصليين ولا يعيد إرسال دفعات متتالية خلال فترة الإيقاف المؤقت.</p>
     </section>
@@ -129,9 +195,28 @@
       </div>
       <div class="row"><span>آخر تشغيل</span><span class="value">{{ images.status.updated_at or 'لا توجد بيانات بعد' }}</span></div>
       <div class="row"><span>أماكن الصور المستخدمة</span><span class="value">{{ images.status.providers or {} }}</span></div>
+      {% set image_reason_labels = {
+        'no_relevant_candidate': 'لم توجد صورة مرتبطة بالموضوع',
+        'origin_license_unverified': 'لم تتأكد رخصة الصورة في مصدرها الأصلي',
+        'rights_metadata_incomplete': 'بيانات الحقوق غير مكتملة',
+        'review_not_configured': 'خدمة فحص الصورة غير مهيأة',
+        'review_provider_unavailable': 'خدمة فحص الصورة غير متاحة حاليًا',
+        'review_provider_error': 'تعذر طلب فحص الصورة',
+        'all_review_credentials_cooling_down': 'مفاتيح فحص الصور في فترة تهدئة',
+        'unsafe_or_off_topic': 'الصورة غير مناسبة أو لا تطابق موضوع الخبر',
+        'review_input_invalid': 'تعذر تجهيز الصورة للفحص',
+        'review_response_invalid': 'استجابة فحص الصورة غير صالحة للاعتماد',
+        'missing_story_context': 'معلومات الخبر غير كافية لفحص الصورة',
+        'review_deadline_reached': 'انتهت مهلة فحص الصورة',
+        'processing_error': 'تعذرت معالجة الصورة',
+        'batch_deadline': 'انتهى الوقت المخصص لدفعة الصور'
+      } %}
+      {% for reason, count in (images.status.get('reasons') or {}).items() %}
+      <div class="row"><span>{{ image_reason_labels.get(reason, reason) }}</span><span class="value">{{ count }}</span></div>
+      {% endfor %}
       <div class="row"><span>أقصى بحث في التحديث</span><span class="value">{{ images.limits_per_refresh }}</span></div>
-      <div class="row"><span>رسوم Gemini لكل تحديث</span><span class="value">{{ images.generation_per_refresh }}</span></div>
-      <div class="row"><span>رسوم Gemini يوميًا</span><span class="value">{{ images.generation_per_day }}</span></div>
+      <div class="row"><span>توليد صور تلقائي جديد</span><span class="value">{{ 'مفعّل' if images.generation_enabled else 'متوقف' }}</span></div>
+      <div class="row"><span>توليد صور من الإدارة</span><span class="value">{{ 'مفعّل' if images.manual_generation_enabled else 'متوقف' }}</span></div>
       <p class="muted">الإحصاءات تخص آخر دورة بحث على هذه العملية منذ إعادة تشغيلها، ولا تعني أن جميع الصور السابقة اختُبرت مجددًا.</p>
     </section>
 
@@ -182,6 +267,21 @@
           <p class="muted">سبب التشخيص: <code>{{ storage_test.error }}</code>. راجع اتصال قاعدة البيانات وحدود الاتصالات.</p>
         {% endif %}
       {% endif %}
+    </section>
+    {% if operations.image_providers %}<section class="card wide">
+      <h2>نتيجة كل مزود صور</h2>
+      <div class="table-wrap"><table><thead><tr><th>المزود</th><th>الحالة والسبب</th><th>آخر فحص</th><th>طلبات</th><th>نتائج مناسبة</th><th>بلا نتيجة</th><th>أخطاء</th></tr></thead><tbody>
+      {% for provider in operations.image_providers %}<tr><td>{{ provider.provider }}</td><td>{{ provider.state }}{% if provider.reason %}<div class="muted">{{ provider.reason }}</div>{% endif %}{% if provider.cooldown_remaining_seconds %}<div class="muted">تبريد: {{ provider.cooldown_remaining_seconds }} ثانية</div>{% endif %}</td><td class="stamp">{{ operation_date(provider.last_checked_at) }}</td><td>{{ provider.requests or 0 }}</td><td>{{ provider.matches or 0 }}</td><td>{{ provider.empty or 0 }}</td><td>{{ provider.errors or 0 }}</td></tr>{% endfor %}
+      </tbody></table></div>
+      <p class="muted">تفاصيل صحة مصادر الأخبار وعائدها متاحة في <a href="{{ url_for('admin_sources') }}">إدارة المصادر</a>.</p>
+    </section>{% endif %}
+
+    <section class="card wide">
+      <h2>آخر طلبات الإدارة</h2>
+      <p class="muted">سجل محدود للطلبات المحمية. رمز الرد يوثّق إتمام الطلب، ولا يعني وحده نجاح تعديل المادة. لا يحفظ كلمات المرور أو نصوص النماذج أو عناوين IP.</p>
+      <div class="table-wrap"><table><thead><tr><th>الوقت</th><th>الإجراء</th><th>المعرّف</th><th>رمز الرد</th></tr></thead><tbody>
+      {% for event in operations.audit %}<tr><td class="stamp">{{ operation_date(event.at) }}</td><td>{{ event.action_label }}</td><td>{{ event.target or '—' }}</td><td>{{ event.response_status }}</td></tr>{% else %}<tr><td colspan="4">لا توجد طلبات مسجلة بعد.</td></tr>{% endfor %}
+      </tbody></table></div>
     </section>
   </div>
   <p class="foot">هذه لوحة خاصة بعد تسجيل الدخول. لا ترسل لقطات شاشة تحتوي على متغيرات بيئة أو مفاتيح API. لا تختبر الصورة على قاعدة البيانات عندما يظهر تنبيه تجاوز الاتصالات؛ أصلح Pooler أولًا لتجنّب زيادة الضغط.</p>

@@ -7,8 +7,127 @@ from __future__ import annotations
 
 import json
 import re
+import threading
+import time
+from datetime import datetime, timezone
+from html.parser import HTMLParser
 from typing import Any, Callable
 from urllib.parse import quote, urlparse
+
+
+class ImageProviderHealth:
+    """Bounded diagnostics for catalogue requests; never keep URLs or exception bodies."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._rows: dict[str, dict[str, Any]] = {}
+
+    def cooling_down(self, provider: str) -> bool:
+        with self._lock:
+            return float(self._rows.get(provider, {}).get("retry_at", 0)) > time.monotonic()
+
+    def record(self, provider: str, state: str, *, reason: str = "", elapsed: float = 0,
+               cooldown: float = 0, request: bool = False) -> None:
+        with self._lock:
+            row = self._rows.setdefault(provider, {
+                "provider": provider, "requests": 0, "matches": 0, "empty": 0, "errors": 0,
+            })
+            if request:
+                row["requests"] += 1
+            if state in {"matched", "empty", "error"}:
+                row[{"matched": "matches", "empty": "empty", "error": "errors"}[state]] += 1
+            row.update({
+                "state": state, "reason": reason,
+                "last_checked_at": datetime.now(timezone.utc).isoformat(),
+                "elapsed_seconds": round(max(0, elapsed), 3),
+                "retry_at": time.monotonic() + max(0, cooldown),
+            })
+
+    def result(self, provider: str, matched: bool, elapsed: float) -> None:
+        with self._lock:
+            previous = dict(self._rows.get(provider, {}))
+        # An API error is different from an HTTP success with no relevant result.
+        if previous.get("state") == "error":
+            return
+        self.record(provider, "matched" if matched else "empty", elapsed=elapsed)
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        with self._lock:
+            return [
+                {**{k: v for k, v in row.items() if k != "retry_at"},
+                 "cooldown_remaining_seconds": max(0, int(row.get("retry_at", 0) - now))}
+                for _, row in sorted(self._rows.items())
+            ]
+
+
+def image_topic_flags(text: str) -> set[str]:
+    """Route specialist catalogues using subjects, not merely the broad section."""
+    text = (text or "").casefold()
+    topics = {
+        "space": r"\b(?:nasa|space|moon|mars|planet|orbit|rocket|satellite|astronaut|telescope|galaxy|asteroid|comet|artemis|hubble|webb)\b|ناسا|الفضاء|فضائي|المريخ|القمر|تلسكوب|مجرة|كويكب|قمر صناعي",
+        "earth": r"\b(?:climate|hurricane|wildfire|flood|flooding|glacier|arctic|antarctic|earthquake)\b|مناخ|إعصار|فيضانات|زلزال|حرائق الغابات",
+        "medicine": r"\b(?:medical|medicine|health|anatomy|disease|vaccine|virus|bacteria|surgery|hospital|microscope)\b|طبي|الطب|الصحة|لقاح|فيروس|مستشفى|جراحة|تشريح",
+        "heritage": r"\b(?:history|historic|historical|archive|archaeology|heritage|antique|ancient|manuscript|museum|painting|sculpture|artwork)\b|تاريخ|تراث|آثار|مخطوط|متحف|المتاحف|لوحة|لوحات|نحت",
+    }
+    return {name for name, pattern in topics.items() if re.search(pattern, text)}
+
+
+def photographic_subject_query(text: str) -> str:
+    """Short fallback for an object explicitly named in the source, never a section stock query."""
+    text = (text or "").casefold()
+    subjects = (
+        (r"\boil tankers?\b|ناقلات النفط|ناقلة نفط", "oil tanker"),
+        (r"\bcontainer ships?\b|سفن الحاويات|سفينة حاويات", "container ship"),
+        (r"\b(?:james )?webb(?: space)? telescope\b|تلسكوب جيمس ويب", "James Webb telescope"),
+        (r"\bsolar panels?\b|الألواح الشمسية|ألواح شمسية", "solar panel"),
+        (r"\bwind turbines?\b|توربينات الرياح|توربين رياح", "wind turbine"),
+        (r"\bsemiconductor chips?\b|رقائق أشباه الموصلات", "semiconductor chip"),
+        (r"\btelecommunications? towers?\b|أبراج الاتصالات|برج اتصالات", "telecommunications tower"),
+        (r"\belectric vehicles?\b|السيارات الكهربائية|سيارة كهربائية", "electric vehicle"),
+    )
+    return next((query for pattern, query in subjects if re.search(pattern, text)), "")
+
+
+def canonical_cc_license(value: str) -> str:
+    """Canonicalize a linked CC deed without accepting NC, ND or lookalike hosts."""
+    try:
+        parsed = urlparse(value or "")
+    except ValueError:
+        return ""
+    if parsed.scheme not in {"http", "https"} or (parsed.hostname or "").casefold() not in {
+        "creativecommons.org", "www.creativecommons.org",
+    } or parsed.username or parsed.password:
+        return ""
+    path = re.sub(r"/(?:deed\.[A-Za-z_-]+|legalcode)/?$", "", parsed.path).rstrip("/")
+    for code in ("cc0", "pdm", "by", "by-sa"):
+        candidate = "https://creativecommons.org" + path + "/"
+        if openverse_license_url_ok(code, candidate):
+            return candidate
+    return ""
+
+
+class _ItemLicenseLinks(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.licenses: set[str] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = dict(attrs)
+        if tag in {"a", "link"} and "license" in (values.get("rel") or "").casefold().split():
+            license_url = canonical_cc_license(values.get("href") or "")
+            if license_url:
+                self.licenses.add(license_url)
+
+
+def origin_page_confirms_license(page: str, expected_license: str) -> bool:
+    """Only explicit rel=license links count; footer text or licence menus do not."""
+    expected = canonical_cc_license(expected_license)
+    if not expected:
+        return False
+    parser = _ItemLicenseLinks()
+    parser.feed(page)
+    return expected in parser.licenses
 
 
 def openverse_license_url_ok(license_code: str, license_url: str) -> bool:
@@ -48,6 +167,7 @@ def search_openverse_image(
     urlopen_func: Callable[..., Any],
     now_fn: Callable[[], Any],
     logger: Any,
+    fetch_json_fn: Callable[[Any, int], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Find a relevant CC0/PDM/CC BY/CC BY-SA image and retain provenance."""
     title = clean_text_fn(title, 200)
@@ -74,8 +194,11 @@ def search_openverse_image(
         },
     )
     try:
-        with urlopen_func(request_obj, timeout=timeout_seconds) as response:
-            data = json.loads(response.read(2_000_000).decode("utf-8", errors="replace"))
+        if fetch_json_fn is not None:
+            data = fetch_json_fn(request_obj, 2_000_000)
+        else:
+            with urlopen_func(request_obj, timeout=timeout_seconds) as response:
+                data = json.loads(response.read(2_000_000).decode("utf-8", errors="replace"))
         ranked: list[tuple[float, dict[str, Any]]] = []
         for item in (data.get("results") or [])[:20]:
             if not isinstance(item, dict) or item.get("mature") is True:
@@ -144,6 +267,13 @@ def search_openverse_image(
                 "image_license_url": license_url,
                 "image_checked_at": now_fn(),
                 "image_title": item_title,
+                "_image_rights_evidence": {
+                    "catalogue": "Openverse", "catalogue_id": identifier,
+                    "catalogue_source": str(item.get("source") or "")[:80],
+                    "license_code": license_code, "license_version": version,
+                    "original_item_url": item_page,
+                    "original_verification": "pending",
+                },
                 "_image_relevance_evidence": evidence,
                 "image_license_label": license_label,
                 "_image_relevance_score": score,

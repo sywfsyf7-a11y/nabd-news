@@ -1006,7 +1006,8 @@ class SiteExperienceTests(unittest.TestCase):
         feed_url = parser.call_args.args[0]
         query = parse_qs(urlparse(feed_url).query).get("q", [""])[0]
         self.assertIn("when:7d", query)
-        self.assertNotIn("site:", query)
+        self.assertIn("site:bbc.com", query)
+        self.assertIn("site:france24.com", query)
 
     def test_rss_feed_does_not_search_when_no_allowlisted_sources_are_enabled(self):
         with patch.object(world_pulse, "CATEGORY_SOURCE_DOMAINS", {"world": {"ar": []}}):
@@ -1788,10 +1789,10 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
         self.assertEqual(result, selected)
         self.assertEqual(search_group.call_count, 2)
         primary_name, primary_finders = search_group.call_args_list[0].args
-        self.assertEqual(primary_name, "open_catalogues")
+        self.assertEqual(primary_name, "topic_catalogues")
         self.assertEqual(
             [key for key, _finder in primary_finders],
-            ["image:openverse_licensed", "image:wikimedia_relevant", "image:loc_open_access"],
+            ["image:wikimedia_relevant", "image:openverse_licensed"],
         )
         specialist_name, specialist_finders = search_group.call_args_list[1].args
         self.assertEqual(specialist_name, "specialist_catalogues")
@@ -1801,7 +1802,7 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
                 "image:artic_open_access",
                 "image:met_open_access",
                 "image:cleveland_museum_open_access",
-                "image:wellcome_open_access",
+                "image:loc_open_access",
             },
         )
 
@@ -1814,20 +1815,17 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
         with patch.object(
             world_pulse,
             "_search_image_provider_group",
-            side_effect=[{}, selected],
+            return_value=selected,
         ) as search_group:
             result = world_pulse._search_any_reusable_image(
                 "A satellite launches into orbit", "en", "science"
             )
 
         self.assertEqual(result, selected)
-        self.assertEqual(search_group.call_count, 2)
-        self.assertEqual(search_group.call_args_list[0].args[0], "open_catalogues")
-        self.assertEqual(search_group.call_args_list[1].args[0], "specialist_catalogues")
-        specialist_keys = {
-            key for key, _finder in search_group.call_args_list[1].args[1]
-        }
-        self.assertEqual(specialist_keys, {"image:wellcome_open_access"})
+        self.assertEqual(search_group.call_count, 1)
+        self.assertEqual(search_group.call_args_list[0].args[0], "topic_catalogues")
+        primary_keys = {key for key, _finder in search_group.call_args_list[0].args[1]}
+        self.assertEqual(primary_keys, {"image:nasa_images", "image:wikimedia_relevant", "image:openverse_licensed"})
 
 
     def test_archive_feed_query_reserves_a_bounded_window_per_category_and_language(self):

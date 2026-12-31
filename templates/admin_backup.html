@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow"><title>النسخ الاحتياطي — نبض نيوز</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/admin-studio.css') }}">
+  <style>body{margin:0;padding:24px;font-family:system-ui,sans-serif;background:#f3f6fb;color:#172033}main{max-width:900px;margin:auto}.card{background:#fff;border:1px solid #e1e7f0;border-radius:16px;padding:24px;margin:18px 0}p,li{line-height:1.9}button,.button{display:inline-block;background:#b42332;color:white;border:0;border-radius:9px;padding:12px 18px;font:inherit;font-weight:700;text-decoration:none}nav{display:flex;gap:18px;flex-wrap:wrap}a{color:#b42332}.error{background:#fff0f0;color:#a61b29;padding:14px;border-radius:9px}code{direction:ltr;unicode-bidi:plaintext}@media(max-width:600px){body{padding:12px}.card{padding:17px}}</style>
+</head>
+<body><main>
+  <header class="studio-header"><a class="studio-brand" href="{{ url_for('admin_monitor') }}"><span class="studio-logo">نبض</span><span>استوديو نبض نيوز</span></a><nav class="studio-links" aria-label="أقسام الإدارة"><a href="{{ url_for('admin_monitor') }}">نظرة عامة</a><a href="{{ url_for('admin_articles') }}">المحتوى والأخبار</a><a href="{{ url_for('admin_sources') }}">المصادر والصور</a><a href="{{ url_for('admin_audit') }}">تدقيق الأرشيف</a></nav></header>
+  <section class="card">
+    <h1>نسخة احتياطية من غرفة الأخبار</h1>
+    <p>نزّل نسخة كاملة من بيانات نبض المحفوظة في قاعدة البيانات: الأخبار، الصور المخزنة، المصادر والإعدادات، طابور الانتظار، وسجلات المراجعة والتشغيل. يقرأ التصدير لقطة متسقة، ولا يحذف البيانات أو يوقف نشر الأخبار.</p>
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="download_backup">
+      <button type="submit">تجهيز النسخة وتنزيلها</button>
+    </form>
+    <p>قد يستغرق تجهيز الملف بعض الوقت بحسب حجم الصور. احتفظ بالملف في مكان خاص وآمن خارج الاستضافة، ولا تنشر رابطًا عامًا له.</p>
+  </section>
+  <section class="card">
+    <h2>ماذا تشمل النسخة؟</h2>
+    <p>تشمل بيانات جداول التطبيق وصور هذه الجداول، مع معلومات للتحقق من اكتمال الملف. لا تشمل كلمات المرور أو مفاتيح الخدمات في إعدادات Render، ولا ملفات مخزنة خارج هذه الجداول، ولا إعدادات حساب Supabase.</p>
+    <h2>الاستعادة والنسخ الدوري</h2>
+    <p>تجري الاستعادة أولًا إلى قاعدة اختبار فارغة وبنسخة الكود المسجلة في الملف. أداة الاستعادة ترفض الكتابة فوق أرشيف موجود. التصدير اليدوي هنا لا يعني أن نسخًا دورية خارجية قد جرى تفعيلها؛ يحتاج ذلك إلى وجهة حفظ وجدولة موثوقتين.</p>
+    <p>دليل التشغيل في المستودع يشرح فحص الملف والاستعادة وإعداد النسخ الدوري. احتفظ أيضًا بنسخ مزود قاعدة البيانات وفق الخطة المفعلة في حسابك.</p>
+  </section>
+</main></body></html>

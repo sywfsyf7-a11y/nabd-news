@@ -7,3 +7,6 @@ __pycache__/
 .env.*
 !.env.example
 .pytest_cache/
+# Database exports are private recovery artifacts, never repository content.
+*.ndjson.gz
+backups/

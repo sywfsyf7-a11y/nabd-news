@@ -19,6 +19,11 @@ VALID_EN_BODY = "According to the source, the agency described the new mission a
 
 
 class RSSPublisherGroupTests(unittest.TestCase):
+    def setUp(self):
+        observation_patch = patch.object(world_pulse, "_SOURCE_OBSERVATIONS", world_pulse.SourceObservations())
+        observation_patch.start()
+        self.addCleanup(observation_patch.stop)
+
     def _patch_rss_catalogue(self):
         return (
             patch.object(world_pulse, "_control_enabled", return_value=True),
@@ -73,7 +78,7 @@ class RSSPublisherGroupTests(unittest.TestCase):
         self.assertEqual(result, [])
         parse.assert_not_called()
 
-    def test_collection_rotates_two_small_groups_per_category_and_language(self):
+    def test_collection_uses_one_nonoverlapping_google_group_per_category_and_language(self):
         calls = []
 
         def fake_parse(category, lang, source_group=None):
@@ -103,25 +108,19 @@ class RSSPublisherGroupTests(unittest.TestCase):
                 self.assertLessEqual(len(group), 5)
             else:
                 self.assertTrue(1 <= len(group) <= 4, (category, lang, group))
-        # Each category/language pair gets two rotating groups and sometimes a priority
-        # group. Publisher-documented direct RSS feeds are additional bounded tasks.
-        for pair in expected_pairs - {("science", "en")}:
-            count = sum(1 for c, l, _ in calls if (c, l) == pair)
-            direct_count = sum(
-                1 for source in world_pulse.DIRECT_RSS_FEEDS
-                if (source["category"], source["lang"]) == pair
-            )
-            self.assertTrue(2 + direct_count <= count <= 3 + direct_count, (pair, count, direct_count))
+        # Direct feeds lead; a lane with no useful direct result gets one bounded
+        # Google group, without a second overlapping priority query.
+        for pair in expected_pairs:
+            pair_groups = [group for c, l, group in calls if (c, l) == pair]
+            google_groups = [group for group in pair_groups if group[0] != world_pulse.DIRECT_RSS_SENTINEL]
+            self.assertEqual(len(google_groups), 1, (pair, pair_groups))
+            self.assertLessEqual(len(google_groups[0]), 4)
+            self.assertEqual(len(google_groups[0]), len(set(google_groups[0])))
         science_en_groups = [group for c, l, group in calls if (c, l) == ("science", "en")]
         direct_feeds = [group for group in science_en_groups if group[0] == world_pulse.DIRECT_RSS_SENTINEL]
         self.assertEqual(len(direct_feeds), 2)
         self.assertEqual({group[1] for group in direct_feeds}, {"nasa.gov", "jpl.nasa.gov"})
-        for category, lang, priority_domains in (
-            ("gaming", "ar", ("saudigamer.com",)),
-            ("world", "ar", ("bbc.com", "france24.com")),
-        ):
-            pair_groups = [group for c, l, group in calls if (c, l) == (category, lang)]
-            self.assertIn(priority_domains, pair_groups)
+        self.assertLessEqual(len(calls), len(world_pulse.DIRECT_RSS_FEEDS) + len(expected_pairs))
 
     def test_official_direct_rss_keeps_only_urls_from_the_expected_publisher(self):
         good = {
@@ -158,7 +157,7 @@ class RSSPublisherGroupTests(unittest.TestCase):
         self.assertEqual(items[0]["source_domain"], "nasa.gov")
         self.assertEqual(items[0]["original_title"], good["title"])
 
-    def test_blocked_direct_rss_uses_same_publisher_google_news_fallback_during_cooldown(self):
+    def test_blocked_direct_rss_uses_same_publisher_fallback_once_then_backs_off(self):
         feed_url = "https://www.jpl.nasa.gov/feeds/news/"
         error = HTTPError(feed_url, 403, "Forbidden", None, None)
         with patch.dict(world_pulse._DIRECT_RSS_COOLDOWNS, {}, clear=True):
@@ -176,7 +175,7 @@ class RSSPublisherGroupTests(unittest.TestCase):
         self.assertEqual(first, ("science", "en", []))
         self.assertEqual(second, ("science", "en", []))
         direct_request.assert_called_once()
-        self.assertEqual(fallback.call_count, 2)
+        self.assertEqual(fallback.call_count, 1)
 
 
     def test_candidate_pool_preserves_independent_arabic_and_english_lanes(self):
