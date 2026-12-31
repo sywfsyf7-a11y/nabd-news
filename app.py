@@ -356,7 +356,7 @@ UI_TEXT = {
         "footer": "Clarity in coverage. Context before noise.",
         "empty": "No complete news stories are available in this section right now.",
         "empty_detail": "We do not replace real news with demo articles.",
-        "ai_note": "This original editorial report was prepared with AI assistance.",
+        "ai_note": "This material was prepared with AI assistance using the information available from the source.",
         "brief_note": "This is a preliminary brief based on the available RSS excerpt, not the full article.",
         "source_note": "Consult the linked original source for further details and updates.",
         "live": "Continuously updated",
@@ -1068,6 +1068,13 @@ def _mark_shared_display_cache_stale(*, hard: bool = False) -> None:
             _archive_unlock(lock_handle)
 
 
+def _invalidate_public_api_cache_if_ready() -> None:
+    """Notify the optional API module after a committed public-data change."""
+    invalidate = globals().get("_invalidate_public_api_cache")
+    if callable(invalidate):
+        invalidate()
+
+
 def _clear_display_stories_cache(*, hard: bool = False) -> None:
     """Keep old display snapshots usable while asynchronously rebuilding after changes."""
     global _DISPLAY_STORIES_CACHE_GENERATION
@@ -1083,6 +1090,7 @@ def _clear_display_stories_cache(*, hard: bool = False) -> None:
             for lang, (_built_at, stories) in list(_DISPLAY_STORIES_CACHE.items()):
                 _DISPLAY_STORIES_CACHE[lang] = (stale_at, stories)
     _mark_shared_display_cache_stale(hard=hard)
+    _invalidate_public_api_cache_if_ready()
 # Licensed image bytes are immutable by content id; a small process-local LRU avoids
 # repeatedly opening Supabase sessions for the same image on each page view.
 _CATALOGUED_IMAGE_MEMORY_CACHE_MAX_BYTES = max(
@@ -1863,6 +1871,7 @@ def _set_control_enabled(control_key: str, enabled: bool) -> bool:
         conn.commit()
         with _CONTROL_CACHE_LOCK:
             _CONTROL_CACHE[control_key] = (enabled, time.monotonic() + 120)
+        _invalidate_public_api_cache_if_ready()
         return True
     except Exception:
         conn.rollback()
@@ -2104,11 +2113,17 @@ def _bounded_archive_snapshot_rows(
 
 def _install_archive_snapshot(rows: list[dict[str, Any]], *, age_seconds: float = 0.0, clear_display: bool = False) -> None:
     global _DB_ARTICLES_CACHE, _DB_ARTICLES_CACHE_AT
+    snapshot_rows = [dict(row) for row in rows]
     with _DB_ARTICLES_CACHE_LOCK:
-        _DB_ARTICLES_CACHE = [dict(row) for row in rows]
+        changed = _DB_ARTICLES_CACHE != snapshot_rows
+        _DB_ARTICLES_CACHE = snapshot_rows
         _DB_ARTICLES_CACHE_AT = time.monotonic() - max(0.0, age_seconds)
     if clear_display:
         _clear_display_stories_cache()
+    elif changed:
+        # Serving an unchanged stale snapshot during a database outage must not
+        # continually invalidate an API list that is being prepared from it.
+        _invalidate_public_api_cache_if_ready()
 
 
 def _merge_article_rows_into_archive_cache(articles: list[dict[str, Any]]) -> bool:
@@ -2814,6 +2829,7 @@ def _sync_cached_image_metadata(articles: list[dict[str, Any]]) -> None:
             _write_shared_archive_cache(rows)
     finally:
         _archive_unlock(cache_handle)
+    _invalidate_public_api_cache_if_ready()
 
 
 def _db_update_article_images(articles: list[dict[str, Any]]) -> int:
@@ -11879,7 +11895,10 @@ def not_found(_error):
                            active_category="all", breaking_story=None, related_stories=[], article=None), 404
 
 # Register the additive mobile API after all existing helpers and routes are defined.
-from public_api_v1 import register_public_api_v1 as _register_public_api_v1
+from public_api_v1 import (
+    register_public_api_v1 as _register_public_api_v1,
+    invalidate_public_api_cache as _invalidate_public_api_cache,
+)
 _register_public_api_v1(app, globals())
 
 

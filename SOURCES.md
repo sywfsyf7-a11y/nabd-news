@@ -13,11 +13,11 @@ The Arabic edition displays Arabic-origin stories and the English edition displa
 - English: `bbc.com`, `reuters.com`, `apnews.com`, `politico.com`, `theguardian.com`
 
 ### 2. Economy and finance
-- Arabic: `asharqbusiness.com`, `cnbcarabia.com`, `mubasher.info`, `argaam.com`
+- Arabic: `asharqbusiness.com`, `cnbcarabia.com`, `mubasher.info`, `argaam.com`, `aawsat.com`, `skynewsarabia.com`
 - English: `bloomberg.com`, `ft.com`, `wsj.com`, `cnbc.com`, `marketwatch.com`
 
 ### 3. Technology and AI
-- Arabic: `aitnews.com`, `tech-wd.com`, `arabhardware.net`
+- Arabic: `aitnews.com`, `tech-wd.com`, `arabhardware.net`, `aawsat.com`
 - English: `theverge.com`, `techcrunch.com`, `wired.com`, `arstechnica.com`
 
 ### 4. Gaming
@@ -25,19 +25,19 @@ The Arabic edition displays Arabic-origin stories and the English edition displa
 - English: `ign.com`, `gamespot.com`, `polygon.com`, `eurogamer.net`, `kotaku.com`
 
 ### 5. Sports
-- Arabic: `filgoal.com`, `kooora.com`, `beinsports.com`, `yallakora.com`
+- Arabic: `filgoal.com`, `kooora.com`, `beinsports.com`, `yallakora.com`, `aawsat.com`
 - English: `bbc.com`, `espn.com`, `skysports.com`, `theathletic.com`
 
 ### 6. Science and space
-- Arabic: `nationalgeographic.com`, `aljazeera.net`
+- Arabic: `nationalgeographic.com`, `aljazeera.net`, `aawsat.com`
 - English: `nasa.gov`, `jpl.nasa.gov`, `space.com`, `livescience.com`, `scientificamerican.com`, `nature.com`
 
 ### 7. Culture and arts
-- Arabic: `alaraby.co.uk`, `alarab.co.uk`
+- Arabic: `alaraby.co.uk`, `alarab.co.uk`, `aawsat.com`
 - English: `lithub.com`, `artsy.net`, `theguardian.com`, `newyorker.com`
 
 ### 8. World news
-- Arabic: `bbc.com`, `france24.com`, `dw.com`
+- Arabic: `bbc.com`, `france24.com`, `dw.com`, `aawsat.com`
 - English: `bbc.com`, `euronews.com`, `apnews.com`, `cnn.com`
 
 A domain being listed means that the system may discover its eligible headlines in the section above; it does not guarantee that a publisher offers an RSS result, that a result is new, or that every form of republication is permitted. Each item still passes language, source-host, duplicate, category, and rights checks.

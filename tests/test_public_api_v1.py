@@ -56,8 +56,7 @@ def fake_normalise(row, lang):
 
 class PublicMobileApiV1Tests(unittest.TestCase):
     def setUp(self):
-        with public_api_v1._API_CACHE_LOCK:
-            public_api_v1._API_CACHE.clear()
+        public_api_v1.invalidate_public_api_cache()
         with public_api_v1._API_RATE_LOCK:
             public_api_v1._API_RATE_BUCKETS.clear()
         self.client = world_pulse.app.test_client()

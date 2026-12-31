@@ -211,6 +211,9 @@ class RefreshIntegrationTests(unittest.TestCase):
 
 
 class SourceClassificationTests(unittest.TestCase):
+    def setUp(self):
+        public_api_v1.invalidate_public_api_cache()
+
     def test_sky_news_business_report_keeps_economy_category_despite_president_subject(self):
         # Exact headline and summary observed in the deployed related-story list.
         # Classification already recognized the topic; the politics-only source

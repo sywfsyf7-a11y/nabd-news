@@ -29,15 +29,41 @@ logger = logging.getLogger("nabd_news.public_api_v1")
 _API_CACHE_TTL_SECONDS = 60
 _API_CACHE_MAX_ENTRIES = 256
 _API_RATE_WINDOW_SECONDS = 60
-_API_CACHE: OrderedDict[tuple[Any, ...], tuple[float, bytes, str]] = OrderedDict()
+_API_CACHE: OrderedDict[tuple[Any, ...], tuple[float, bytes, str, int]] = OrderedDict()
 _API_CACHE_LOCK = threading.Lock()
 _API_CACHE_MISS_LOCKS: dict[tuple[Any, ...], threading.Lock] = {}
+# At most two prepared lists: page size, page number and category never multiply
+# archive normalization work or create another full-list cache entry.
+_API_ARTICLE_LIST_CACHE: dict[str, tuple[float, int, tuple[dict[str, Any], ...]]] = {}
+_API_ARTICLE_LIST_BUILD_LOCKS = {lang: threading.Lock() for lang in ("ar", "en")}
+_API_CONTENT_GENERATION = 0
 _API_RATE_BUCKETS: dict[tuple[str, str, int], int] = {}
 _API_RATE_LOCK = threading.Lock()
 _API_DIGEST_SEND_LOCK = threading.Lock()
 _EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
 _EXPO_PUSH_TIMEOUT_SECONDS = 12
 _VALID_TOKEN_PREFIXES = ("ExponentPushToken[", "ExpoPushToken[")
+
+
+def invalidate_public_api_cache() -> None:
+    """Invalidate responses and prepared lists after committed archive/control changes.
+
+    Builders do not hold this lock while reading or normalizing. Incrementing the
+    generation also prevents an in-flight old build from repopulating either cache.
+    """
+    global _API_CONTENT_GENERATION
+    with _API_CACHE_LOCK:
+        _API_CONTENT_GENERATION += 1
+        _API_ARTICLE_LIST_CACHE.clear()
+        _API_CACHE.clear()
+
+
+def _article_list_entry_is_current(entry: Any, now: float) -> bool:
+    """Caller holds _API_CACHE_LOCK when checking a shared entry."""
+    return bool(
+        entry and entry[1] == _API_CONTENT_GENERATION
+        and now - entry[0] < _API_CACHE_TTL_SECONDS
+    )
 
 
 def _json_response(payload: Any, status: int = 200, *, cacheable: bool = False) -> Response:
@@ -174,7 +200,14 @@ def _cached_get(fn):
             now = time.monotonic()
             with _API_CACHE_LOCK:
                 cached = _API_CACHE.get(key)
-                if cached and now - cached[0] < _API_CACHE_TTL_SECONDS:
+                prepared_is_current = (
+                    request.path != "/api/v1/articles"
+                    or _article_list_entry_is_current(
+                        _API_ARTICLE_LIST_CACHE.get((request.args.get("lang") or "").strip().lower()), now
+                    )
+                )
+                if (cached and now - cached[0] < _API_CACHE_TTL_SECONDS
+                        and cached[3] == _API_CONTENT_GENERATION and prepared_is_current):
                     _API_CACHE.move_to_end(key)
                     response = Response(cached[1], status=200, content_type=cached[2])
                     response.headers["Cache-Control"] = f"public, max-age={_API_CACHE_TTL_SECONDS}"
@@ -191,23 +224,32 @@ def _cached_get(fn):
             miss_lock = _API_CACHE_MISS_LOCKS.setdefault(key, threading.Lock())
         # Coalesce concurrent cold requests for the same URL so a cache miss cannot
         # fan out into repeated search queries or connection attempts in both threads.
-        with miss_lock:
-            hit = cached_response()
-            if hit is not None:
-                return hit
-            response = fn(*args, **kwargs)
-            if not isinstance(response, Response) or response.status_code != 200:
+        try:
+            with miss_lock:
+                hit = cached_response()
+                if hit is not None:
+                    return hit
+                with _API_CACHE_LOCK:
+                    generation = _API_CONTENT_GENERATION
+                response = fn(*args, **kwargs)
+                if not isinstance(response, Response) or response.status_code != 200:
+                    return response
+                response.headers["Cache-Control"] = f"public, max-age={_API_CACHE_TTL_SECONDS}"
+                body = response.get_data()
+                content_type = response.headers.get("Content-Type", "application/json; charset=utf-8")
+                with _API_CACHE_LOCK:
+                    # A hide/edit/source change that happened during this request
+                    # must not allow the old response back into the cache.
+                    if generation == _API_CONTENT_GENERATION:
+                        _API_CACHE[key] = (time.monotonic(), body, content_type, generation)
+                        _API_CACHE.move_to_end(key)
+                        while len(_API_CACHE) > _API_CACHE_MAX_ENTRIES:
+                            _API_CACHE.popitem(last=False)
                 return response
-            response.headers["Cache-Control"] = f"public, max-age={_API_CACHE_TTL_SECONDS}"
-            body = response.get_data()
-            content_type = response.headers.get("Content-Type", "application/json; charset=utf-8")
+        finally:
             with _API_CACHE_LOCK:
-                _API_CACHE[key] = (time.monotonic(), body, content_type)
-                _API_CACHE.move_to_end(key)
-                while len(_API_CACHE) > _API_CACHE_MAX_ENTRIES:
-                    _API_CACHE.popitem(last=False)
-                _API_CACHE_MISS_LOCKS.pop(key, None)
-            return response
+                if _API_CACHE_MISS_LOCKS.get(key) is miss_lock:
+                    _API_CACHE_MISS_LOCKS.pop(key, None)
     return wrapped
 
 
@@ -302,19 +344,61 @@ def _article_object(row: dict[str, Any], lang: str) -> dict[str, Any] | None:
     }
 
 
+def _prepared_api_articles(lang: str) -> tuple[dict[str, Any], ...]:
+    """Build a language list once, shared across concurrent pages and filters."""
+    if lang not in _API_ARTICLE_LIST_BUILD_LOCKS:
+        return ()
+
+    def cached_items() -> tuple[dict[str, Any], ...] | None:
+        with _API_CACHE_LOCK:
+            cached = _API_ARTICLE_LIST_CACHE.get(lang)
+            if _article_list_entry_is_current(cached, time.monotonic()):
+                return cached[2]
+        return None
+
+    cached = cached_items()
+    if cached is not None:
+        return cached
+    with _API_ARTICLE_LIST_BUILD_LOCKS[lang]:
+        cached = cached_items()
+        if cached is not None:
+            return cached
+        # A cold archive install can itself advance the generation; retry the now
+        # warm read before normalizing. A concurrent moderation change also retries
+        # instead of caching the pre-change rows under a new generation.
+        for _attempt in range(3):
+            with _API_CACHE_LOCK:
+                generation = _API_CONTENT_GENERATION
+            try:
+                rows = _deps["_db_fetch_all"]()
+            except Exception:
+                logger.exception("API article list failed to read archive snapshot")
+                return ()
+            with _API_CACHE_LOCK:
+                if generation != _API_CONTENT_GENERATION:
+                    continue
+            rows = sorted(rows, key=_sort_datetime, reverse=True)
+            items = tuple(
+                item for row in rows
+                if (item := _article_object(row, lang)) is not None
+            )
+            with _API_CACHE_LOCK:
+                if generation != _API_CONTENT_GENERATION:
+                    continue
+                _API_ARTICLE_LIST_CACHE[lang] = (time.monotonic(), generation, items)
+                return items
+        logger.info("API archive changed repeatedly during list preparation; stale results were not cached")
+        return ()
+
+
 def _list_api_articles(lang: str, *, category: str | None = None) -> list[dict[str, Any]]:
-    try:
-        rows = _deps["_db_fetch_all"]()
-    except Exception:
-        logger.exception("API article list failed to read archive snapshot")
-        rows = []
-    rows = sorted(rows, key=_sort_datetime, reverse=True)
-    items: list[dict[str, Any]] = []
-    for row in rows:
-        item = _article_object(row, lang)
-        if item is not None and (not category or item["category_slug"] == category):
-            items.append(item)
-    return items
+    # Filter the already corrected public category, preserving source, canonical
+    # slug and provenance semantics. Return copies so callers cannot mutate cache.
+    return [
+        {**item, "image": dict(item["image"]) if isinstance(item.get("image"), dict) else item.get("image")}
+        for item in _prepared_api_articles(lang)
+        if not category or item["category_slug"] == category
+    ]
 
 
 def _paginate(items: list[dict[str, Any]], page: int, per_page: int) -> dict[str, Any]:

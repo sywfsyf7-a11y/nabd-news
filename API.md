@@ -6,7 +6,7 @@ Base URL: `https://nabd-news.onrender.com`
 
 ## General behavior
 
-- Public GET responses are cached by the server for 60 seconds.
+- Public GET responses are cached by the server for up to 60 seconds. Article lists share one prepared snapshot per language across page sizes, page numbers and category filters, with concurrent builds coalesced. Successful archive, article, image-metadata and source-control changes invalidate the server's response and prepared-list caches; an expired list cannot be kept alive by a newer paginated response.
 - Public GET endpoints are limited to 120 requests per minute per IP; device POST/DELETE endpoints are limited to 20 per minute. The internal sender is limited to 5 per minute. Limits are lightweight per-process memory windows and reset on a restart.
 - `per_page` defaults to 20 and accepts integers from 1 to 50. `page` defaults to 1 and must be a positive integer.
 - `lang` must be `ar` or `en`. For list/search routes it is required. For an individual article it is optional; when omitted, the story's source language is used. The `lang` in an Article is the actual language of the title and summary returned, which may differ from the requested preference when a permitted translation is unavailable.

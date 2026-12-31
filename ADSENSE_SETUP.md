@@ -44,7 +44,7 @@ No automated job should submit these human confirmations or use the review endpo
 
 ## Account and site prerequisites
 
-- Check the actual rejection reason and Policy Center in the owner's AdSense account. The application does not know the account's approval status.
+- Check the site's actual status and Policy Center in the owner's AdSense account, including any rejection or violation reason if present. The application does not know the account's approval status.
 - Confirm that the submitted site is the intended public origin and that the publisher ID belongs to its owner. `ADSENSE_PUBLISHER_ID` accepts `pub-` or `ca-pub-` followed by the actual 16 digits. The existing project's public publisher-ID fallback is retained for compatibility; explicitly configuring the confirmed ID is preferable. Format validation is not ownership verification.
 - Complete the account's real identity and eligibility requirements. Do not invent personal, payment or company details. See [AdSense eligibility](https://support.google.com/adsense/answer/9724?hl=en).
 - Verify the public publisher description and `CONTACT_EMAIL`. Add real author/operator information when available; the site does not claim a fictional newsroom or attribute original reporting to itself.
