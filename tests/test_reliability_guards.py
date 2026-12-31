@@ -240,21 +240,17 @@ class AdSenseVerificationTests(unittest.TestCase):
         }, clear=False):
             with world_pulse.app.test_request_context("/?lang=ar"):
                 values = world_pulse.inject_shared_template_data()
+            with patch.object(world_pulse, "_ensure_background_scheduler", return_value=False), patch.object(world_pulse, "_get_display_stories", return_value=[]):
+                response = world_pulse.app.test_client().get("/?lang=ar")
 
         self.assertEqual(values["adsense_account_id"], "ca-pub-8286658574742244")
         self.assertFalse(values["adsense_enabled"])
         self.assertEqual(values["adsense_publisher_id"], "")
 
-        template_path = world_pulse.app.jinja_env.loader.get_source(
-            world_pulse.app.jinja_env, "index.html"
-        )[1]
-        with open(template_path, encoding="utf-8") as handle:
-            template = handle.read()
-        self.assertIn('name="google-adsense-account"', template)
-        self.assertIn("{% if adsense_account_id %}", template)
-        self.assertIn("{% if adsense_enabled %}\n  <script async", template)
-        self.assertIn("adsbygoogle.js?client={{ adsense_account_id }}", template)
-        self.assertFalse(values["adsense_enabled"])
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('name="google-adsense-account" content="ca-pub-8286658574742244"', html)
+        self.assertNotIn("pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", html)
 
 
     def test_ads_txt_returns_the_exact_google_seller_record(self):

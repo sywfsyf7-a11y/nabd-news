@@ -3,7 +3,7 @@ A small Flask news portal with RSS ingestion, optional Gemini bilingual editing,
 PostgreSQL persistence, and a strict rule that only real, source-attributed stories are displayed.
 
 Render start command:
-    gunicorn --workers 2 --threads 4 --timeout 90 app:app
+    gunicorn --workers 1 --threads 4 --timeout 90 app:app
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as
 from datetime import date, datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 from email.message import EmailMessage
+from functools import lru_cache
 import smtplib
 import ssl
 from typing import Any
@@ -38,6 +39,12 @@ from zoneinfo import ZoneInfo
 import feedparser
 from image_sources import openverse_license_url_ok as _openverse_license_url_ok
 from image_sources import search_openverse_image as _search_openverse_provider
+from editorial_review import (
+    REVIEW_SCHEMA_SQL, REVIEW_MESSAGES_AR,
+    content_fingerprint as _editorial_review_fingerprint,
+    review_matches as _editorial_review_matches,
+    evidence_links as _editorial_evidence_links,
+)
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, session, url_for
@@ -92,6 +99,9 @@ def add_security_headers(response):
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if request.path == "/admin" or request.path.startswith(("/admin/", "/api/internal/")):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
     if app.config.get("SESSION_COOKIE_SECURE"):
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return response
@@ -215,7 +225,7 @@ def _gemini_auth_cooldown_state_key(model: str) -> str:
     return f"gemini_auth_cooldown:{_GEMINI_CREDENTIAL_FINGERPRINT}:{model}"
 
 
-GEMINI_EDITORIAL_PROMPT_VERSION = "details-floor-v2"
+GEMINI_EDITORIAL_PROMPT_VERSION = "source-evidence-partial-v3"
 
 
 def _gemini_editorial_response_cooldown_state_key(model: str) -> str:
@@ -254,6 +264,7 @@ MAX_SOURCE_IMAGE_BYTES = max(
 )
 MAX_IMAGE_PIXELS = max(1_000_000, min(8_000_000, int(os.getenv("MAX_IMAGE_PIXELS", "8000000"))))
 MAX_IMAGE_LOOKUPS_PER_REFRESH = max(0, min(32, int(os.getenv("MAX_IMAGE_LOOKUPS_PER_REFRESH", "2"))))
+MAX_IMAGE_CANDIDATE_REVIEWS = 3
 # Gradually repair older archived stories without running large, long-lived image batches.
 IMAGE_REVALIDATION_BATCH_SIZE = max(1, min(4, int(os.getenv("IMAGE_REVALIDATION_BATCH_SIZE", "2"))))
 IMAGE_RETRY_AFTER_HOURS = max(1, min(168, int(os.getenv("IMAGE_RETRY_AFTER_HOURS", "1"))))
@@ -451,11 +462,22 @@ DIRECT_RSS_FEEDS = (
         "category": "science", "lang": "en", "domain": "jpl.nasa.gov",
         "name": "NASA Jet Propulsion Laboratory", "url": "https://www.jpl.nasa.gov/feeds/news/",
     },
+    # Verified publisher-owned feeds from the existing allowlist. Only bounded
+    # excerpts enter the editor; feed access is not a republication licence.
+    {"category": "economy", "lang": "en", "domain": "cnbc.com", "name": "CNBC", "url": "https://www.cnbc.com/id/100003114/device/rss/rss.html"},
+    {"category": "technology", "lang": "en", "domain": "theverge.com", "name": "The Verge", "url": "https://www.theverge.com/rss/index.xml"},
+    {"category": "gaming", "lang": "en", "domain": "gamespot.com", "name": "GameSpot", "url": "https://www.gamespot.com/feeds/news/"},
+    {"category": "gaming", "lang": "en", "domain": "eurogamer.net", "name": "Eurogamer", "url": "https://www.eurogamer.net/feed"},
+    {"category": "sports", "lang": "en", "domain": "skysports.com", "name": "Sky Sports", "url": "https://www.skysports.com/rss/12040"},
+    {"category": "culture", "lang": "en", "domain": "lithub.com", "name": "Literary Hub", "url": "https://lithub.com/feed/"},
+    {"category": "world", "lang": "en", "domain": "euronews.com", "name": "Euronews", "url": "https://www.euronews.com/rss?level=theme&name=news"},
     # Publisher-documented Arabic RSS feeds; each category has its own feed and source key.
     {"category": "world", "lang": "ar", "domain": "aawsat.com", "name": "Asharq Al-Awsat", "url": "https://aawsat.com/feed/arab-world"},
     {"category": "economy", "lang": "ar", "domain": "aawsat.com", "name": "Asharq Al-Awsat", "url": "https://aawsat.com/feed/economy"},
     {"category": "sports", "lang": "ar", "domain": "aawsat.com", "name": "Asharq Al-Awsat", "url": "https://aawsat.com/feed/sport"},
-    {"category": "culture", "lang": "ar", "domain": "aawsat.com", "name": "Asharq Al-Awsat", "url": "https://aawsat.com/feed/culture"},
+    # /feed/culture and /feed/arts currently serve an unrelated 300-item mailing
+    # feed. The verified cinema feed has its own culture-specific items.
+    {"category": "culture", "lang": "ar", "domain": "aawsat.com", "name": "Asharq Al-Awsat — Cinema", "url": "https://aawsat.com/feed/cinema"},
     {"category": "science", "lang": "ar", "domain": "aawsat.com", "name": "Asharq Al-Awsat", "url": "https://aawsat.com/feed/science"},
     {"category": "technology", "lang": "ar", "domain": "aawsat.com", "name": "Asharq Al-Awsat", "url": "https://aawsat.com/feed/information-technology"},
     {"category": "technology", "lang": "ar", "domain": "aitnews.com", "name": "AIT News", "url": "https://www.aitnews.com/index.php?feed"},
@@ -478,7 +500,7 @@ for _category_key, _language_map in CATEGORY_SOURCE_DOMAINS.items():
 
 CATEGORY_MATCH_TERMS = {
     "politics": [
-        "سياسة", "سياسي", "الحكومة", "حكوم", "الانتخابات", "انتخاب", "برلمان", "رئيس الوزراء", "دبلوماس", "وزير", "عقوبات", "سفارة", "politics", "political", "election", "government", "parliament", "diplomacy", "minister", "president", "sanctions", "senate", "congress", "policy",
+        "سياسة", "سياسي", "الحكومة", "حكوم", "الانتخابات", "انتخاب", "برلمان", "رئيس الوزراء", "دبلوماس", "وزير", "عقوبات", "سفارة", "سفير", "السفير", "دفاع جوي", "إس-400", "إس 400", "عسكري", "وقف إطلاق النار", "صواريخ", "politics", "political", "election", "government", "parliament", "diplomacy", "minister", "president", "sanctions", "senate", "congress", "policy", "ambassador", "air defense", "ceasefire",
     ],
     "economy": [
         "اقتصاد", "اقتصادي", "أسهم", "اسهم", "أسواق", "اسواق", "سوق", "بنك", "مصرف", "شركة", "شركات", "أرباح", "ارباح", "استثمار", "استثمارات", "تضخم", "نفط", "تداول", "مالية", "اقتصادية", "الطاقة", "تكاليف", "ميزان تجاري", "فائض", "عجز", "صادرات", "واردات", "وقود", "محروقات", "أزمة الوقود", "أزمة الطاقة", "أسعار الوقود", "أسعار الطاقة", "سعر البنزين", "أسعار النفط", "fuel", "fuel crisis", "fuel prices", "gas prices", "gasoline", "petrol", "diesel", "energy crisis", "energy prices", "oil price", "economy", "economic", "market", "markets", "stock", "stocks", "shares", "finance", "business", "investor", "company", "earnings", "investment", "inflation", "interest rate", "oil prices", "energy", "trade balance", "trade deficit", "exports", "imports", "banking", "revenue",
@@ -490,10 +512,10 @@ CATEGORY_MATCH_TERMS = {
         "ألعاب الفيديو", "لعبة", "ألعاب", "بلايستيشن", "بلاي ستيشن", "إكس بوكس", "اكس بوكس", "ستيم", "نينتندو", "تحديث اللعبة", "game", "games", "gaming", "playstation", "xbox", "nintendo", "steam", "gta 6", "gta vi", "pc gamer", "esports", "videogame", "video game", "gamepass", "game pass",
     ],
     "sports": [
-        "رياضة", "رياضي", "كرة القدم", "مباراة", "مباريات", "دوري", "كأس", "هدف", "أهداف", "منتخب", "بطولة", "انتقالات", "لاعب", "كرة السلة", "تنس", "فورمولا", "sports", "football", "soccer", "match", "league", "cup", "goal", "player", "transfer", "basketball", "tennis", "formula 1", "championship", "olympics",
+        "رياضة", "رياضي", "كرة القدم", "مباراة", "مباريات", "دوري", "كأس", "هدف", "أهداف", "منتخب", "بطولة", "انتقالات", "لاعب", "كرة السلة", "تنس", "فورمولا", "ريال مدريد", "برشلونة", "كورتوا", "ليفربول", "أرسنال", "آرسنال", "حارس المرمى", "حارس مرمى", "ركلة جزاء", "مدرب", "مهاجم", "sports", "football", "soccer", "match", "league", "cup", "goal", "player", "transfer", "basketball", "tennis", "formula 1", "championship", "olympics",
     ],
     "science": [
-        "علوم", "علمي", "علمية", "ناسا", "فضاء", "فضائي", "فلك", "كوكب", "تلسكوب", "اكتشاف علمي", "بحث علمي", "دراسة علمية", "علماء", "مريخ", "قمر", "science", "scientific", "nasa", "space", "astronomy", "planet", "telescope", "research", "discovery", "scientist", "mars", "moon", "physics", "biology",
+        "علوم", "علمي", "علمية", "ناسا", "فضاء", "فضائي", "فلك", "كوكب", "تلسكوب", "اكتشاف علمي", "بحث علمي", "دراسة علمية", "علماء", "مريخ", "قمر", "صحة", "الصحة", "سرطان", "لقاح", "فيروس", "دواء", "مرضى", "دراسة طبية", "science", "scientific", "nasa", "space", "astronomy", "planet", "telescope", "research", "discovery", "scientist", "mars", "moon", "physics", "biology", "medical", "vaccine", "cancer", "disease",
     ],
     "culture": [
         "ثقافة", "ثقافي", "أدب", "أدبي", "كتاب", "رواية", "فيلم", "سينما", "مسرح", "موسيقى", "فنون", "فن", "معرض", "متحف", "مهرجان", "شاعر", "قصيدة", "culture", "literary", "literature", "book", "novel", "film", "movie", "cinema", "theatre", "theater", "music", "arts", "art exhibition", "museum", "festival", "poet", "fiction",
@@ -511,6 +533,13 @@ for _rule_category, _rule_terms in CATEGORY_MATCH_TERMS.items():
             continue
         if _needle == "ai":
             _compiled_rules.append(("regex", re.compile(r"\bai\b"), 1.1))
+        elif _needle in {"فن", "كتاب", "أدب"}:
+            # Short Arabic roots must be whole words, not pieces of unrelated
+            # words such as "السفن" (ships) or "بكتابة" in a political report.
+            suffix = r"(?:ون|ي|ية|ان|انة)?" if _needle == "فن" else ""
+            _compiled_rules.append((
+                "regex", re.compile(r"(?<![\u0600-\u06ff])(?:و|ف|ب|ل)?(?:ال)?" + re.escape(_needle) + suffix + r"(?![\u0600-\u06ff])"), 1.0,
+            ))
         elif re.fullmatch(r"[a-z0-9]+", _needle):
             _compiled_rules.append(("regex", re.compile(r"\b" + re.escape(_needle) + r"\b"), 1.0))
         else:
@@ -697,16 +726,27 @@ def _display_category(row: dict[str, Any], lang: str) -> str:
     return current
 
 
+@lru_cache(maxsize=512)
+def _language_letter_counts(text: str) -> tuple[int, int, int]:
+    """Reuse deterministic character scans during archive filtering and rendering."""
+    letters = [char for char in text if char.isalpha()]
+    arabic_count = sum(1 for char in letters if "\u0600" <= char <= "\u06ff")
+    latin_count = sum(1 for char in letters if "a" <= char.casefold() <= "z")
+    return len(letters), arabic_count, latin_count
+
+
 def _text_matches_language(value: Any, lang: str) -> bool:
     """Reject archived text whose writing system contradicts its recorded language."""
     if lang not in {"ar", "en"}:
         return False
-    letters = [char for char in str(value or "") if char.isalpha()]
-    if len(letters) < 3:
+    text = str(value or "")
+    # Keep the cache bounded in both entries and input size. Larger source text is
+    # still checked in full, but must not remain resident in the web worker.
+    counter = _language_letter_counts if len(text) <= 4096 else _language_letter_counts.__wrapped__
+    letter_count, arabic_count, latin_count = counter(text)
+    if letter_count < 3:
         return False
-    arabic_count = sum(1 for char in letters if "\u0600" <= char <= "\u06ff")
-    latin_count = sum(1 for char in letters if "a" <= char.casefold() <= "z")
-    arabic_ratio = arabic_count / max(1, len(letters))
+    arabic_ratio = arabic_count / max(1, letter_count)
     if lang == "ar":
         return arabic_count >= 3 and arabic_ratio >= 0.16
     return latin_count >= 3 and arabic_ratio < 0.16
@@ -1141,11 +1181,22 @@ CREATE TABLE IF NOT EXISTS world_pulse_catalogued_images (
 CREATE INDEX IF NOT EXISTS idx_wp_catalogued_images_created
     ON world_pulse_catalogued_images (created_at DESC);
 ALTER TABLE world_pulse_articles ADD COLUMN IF NOT EXISTS source_domain TEXT NOT NULL DEFAULT '';
+-- Retain the publisher evidence separately from AI-edited copy. Legacy rows keep
+-- empty evidence until that exact URL is observed again in an eligible RSS feed.
+ALTER TABLE world_pulse_articles ADD COLUMN IF NOT EXISTS source_title TEXT NOT NULL DEFAULT '';
+ALTER TABLE world_pulse_articles ADD COLUMN IF NOT EXISTS source_excerpt TEXT NOT NULL DEFAULT '';
+ALTER TABLE world_pulse_articles ADD COLUMN IF NOT EXISTS source_excerpt_captured_at TIMESTAMPTZ NULL;
+ALTER TABLE world_pulse_articles ADD COLUMN IF NOT EXISTS editorial_retry_after TIMESTAMPTZ NULL;
+-- Provenance is recorded at the actual write path. Existing rows remain unknown;
+-- body length, available translations and a human-review decision do not prove authorship.
+ALTER TABLE world_pulse_articles ADD COLUMN IF NOT EXISTS content_origin_ar TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE world_pulse_articles ADD COLUMN IF NOT EXISTS content_origin_en TEXT NOT NULL DEFAULT 'unknown';
 ALTER TABLE world_pulse_articles ADD COLUMN IF NOT EXISTS is_hidden BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS idx_world_pulse_hidden_live_date
     ON world_pulse_articles (is_hidden, (COALESCE(published_at, fetched_at)) DESC)
     WHERE is_demo = FALSE;
 """
+SCHEMA_SQL += REVIEW_SCHEMA_SQL
 
 def _database_url() -> str:
     dsn = (os.getenv("SUPABASE_POOLER_URL") or os.getenv("DATABASE_URL") or "").strip()
@@ -1607,7 +1658,7 @@ def _run_content_quality_audit_once(*, force: bool = False) -> None:
             SELECT id, slug, source_url, category, source_name, source_domain, image_url,
                    image_source, image_credit, image_credit_url, image_provider_url,
                    image_license_url, image_checked_at, title_ar, title_en, summary_ar,
-                   summary_en, content_ar, content_en, published_at, fetched_at,
+                   summary_en, content_ar, content_en, content_origin_ar, content_origin_en, published_at, fetched_at,
                    original_language, is_demo
             FROM world_pulse_articles
             ORDER BY id
@@ -1851,7 +1902,7 @@ def _known_source_controls() -> list[dict[str, Any]]:
         ("cleveland_museum_open_access", "Cleveland Museum of Art CC0 artworks (culture only)", True),
         ("wellcome_open_access", "Wellcome Collection CC0 / CC BY images (culture and science)", True),
         ("presskit_approved", "صور صحفية معتمدة", _presskit_provider_configured()),
-        ("gemini_generated", "توليد صور تحريرية باستخدام Gemini", bool(GEMINI_IMAGE_GENERATION_ENABLED and GEMINI_API_KEY) and genai is not None and types is not None),
+        ("gemini_generated", "توليد صور تحريرية باستخدام Gemini", bool(GEMINI_IMAGE_GENERATION_ENABLED and (GEMINI_IMAGE_API_KEYS or GEMINI_API_KEY)) and genai is not None and types is not None),
     ]
     for provider, title, configured in image_providers:
         key = f"image:{provider}"
@@ -2099,6 +2150,12 @@ def _merge_article_rows_into_archive_cache(articles: list[dict[str, Any]]) -> bo
             for field, value in incoming.items():
                 if keep_existing_image and field in image_fields:
                     continue
+                if field in {"content_origin_ar", "content_origin_en"}:
+                    content_field = "content_" + field.rsplit("_", 1)[1]
+                    if not incoming.get(content_field) and previous.get(content_field):
+                        # Match the SQL upsert: an absent optional translation
+                        # preserves both its stored text and its recorded origin.
+                        continue
                 if value not in (None, "") or field not in merged:
                     merged[field] = value
             merged["source_url"] = incoming.get("source_url") or previous.get("source_url")
@@ -2144,7 +2201,7 @@ def _query_persistent_archive_rows() -> list[dict[str, Any]] | None:
                            image_source, image_credit, image_credit_url, image_provider_url,
                            image_license_url, image_checked_at, image_safety_reviewed, image_relevance_verified,
                            title_ar, title_en, summary_ar, summary_en,
-                           content_ar, content_en, published_at, fetched_at,
+                           content_ar, content_en, content_origin_ar, content_origin_en, published_at, fetched_at,
                            read_minutes, original_language, is_demo,
                            ROW_NUMBER() OVER (
                                PARTITION BY category
@@ -2167,7 +2224,7 @@ def _query_persistent_archive_rows() -> list[dict[str, Any]] | None:
                            image_source, image_credit, image_credit_url, image_provider_url,
                            image_license_url, image_checked_at, image_safety_reviewed, image_relevance_verified,
                            title_ar, title_en, summary_ar, summary_en,
-                           content_ar, content_en, published_at, fetched_at,
+                           content_ar, content_en, content_origin_ar, content_origin_en, published_at, fetched_at,
                            read_minutes, original_language, is_demo,
                            ROW_NUMBER() OVER (
                                PARTITION BY category
@@ -2190,7 +2247,7 @@ def _query_persistent_archive_rows() -> list[dict[str, Any]] | None:
                            image_source, image_credit, image_credit_url, image_provider_url,
                            image_license_url, image_checked_at, image_safety_reviewed, image_relevance_verified,
                            title_ar, title_en, summary_ar, summary_en,
-                           content_ar, content_en, published_at, fetched_at,
+                           content_ar, content_en, content_origin_ar, content_origin_en, published_at, fetched_at,
                            read_minutes, original_language, is_demo
                     FROM arabic_ranked
                     WHERE category_rank <= %s
@@ -2199,7 +2256,7 @@ def _query_persistent_archive_rows() -> list[dict[str, Any]] | None:
                            image_source, image_credit, image_credit_url, image_provider_url,
                            image_license_url, image_checked_at, image_safety_reviewed, image_relevance_verified,
                            title_ar, title_en, summary_ar, summary_en,
-                           content_ar, content_en, published_at, fetched_at,
+                           content_ar, content_en, content_origin_ar, content_origin_en, published_at, fetched_at,
                            read_minutes, original_language, is_demo
                     FROM english_ranked
                     WHERE category_rank <= %s
@@ -2364,7 +2421,7 @@ def _db_fetch_article_by_slug(slug: str) -> dict[str, Any] | None:
                 slug, source_url, category, source_name, source_domain, image_url,
                 image_source, image_credit, image_credit_url, image_provider_url, image_license_url,
                 image_checked_at, image_safety_reviewed, image_relevance_verified, title_ar, title_en, summary_ar, summary_en,
-                content_ar, content_en, published_at, fetched_at, read_minutes, original_language, is_demo
+                content_ar, content_en, content_origin_ar, content_origin_en, published_at, fetched_at, read_minutes, original_language, is_demo
             """
             cur.execute(f"""
                 SELECT {columns}
@@ -2482,7 +2539,7 @@ def _db_fetch_related_articles(
                     SELECT slug, source_url, category, source_name, source_domain, image_url,
                            image_source, image_credit, image_credit_url, image_provider_url,
                            image_license_url, image_checked_at, image_safety_reviewed, image_relevance_verified,
-                           title_ar, title_en, summary_ar, summary_en, content_ar, content_en,
+                           title_ar, title_en, summary_ar, summary_en, content_ar, content_en, content_origin_ar, content_origin_en,
                            published_at, fetched_at, read_minutes, original_language, is_demo
                     FROM world_pulse_articles
                     WHERE is_demo = FALSE
@@ -2540,7 +2597,7 @@ def _db_search_articles(query: str, limit: int = 60) -> list[dict[str, Any]] | N
     sql = """
         SELECT slug, source_url, category, source_name, source_domain, image_url,
                image_source, image_credit, image_credit_url, image_provider_url, image_license_url, image_checked_at, image_safety_reviewed, image_relevance_verified,
-               title_ar, title_en, summary_ar, summary_en, content_ar, content_en,
+               title_ar, title_en, summary_ar, summary_en, content_ar, content_en, content_origin_ar, content_origin_en,
                published_at, fetched_at, read_minutes, original_language, is_demo
         FROM world_pulse_articles
          WHERE is_demo = FALSE
@@ -2580,25 +2637,42 @@ def _db_fetch_articles_needing_editorial(limit: int = 4) -> list[dict[str, Any]]
             cur.execute("""
                 SELECT slug, source_url, category, source_name, source_domain, image_url,
                        image_source, image_credit, image_credit_url, image_provider_url, image_license_url, image_checked_at,
+                       source_title, source_excerpt, source_excerpt_captured_at,
                        title_ar, title_en, summary_ar, summary_en,
-                       content_ar, content_en, published_at, fetched_at,
+                       content_ar, content_en, content_origin_ar, content_origin_en, published_at, fetched_at,
                        read_minutes, original_language, is_demo
                 FROM world_pulse_articles
                  WHERE is_demo = FALSE
                    AND is_hidden = FALSE
                    AND source_url <> ''
-                   AND (COALESCE(title_ar, '') <> '' OR COALESCE(title_en, '') <> '')
-                  AND (
-                    LENGTH(TRIM(COALESCE(content_ar, ''))) < 250
-                    OR LENGTH(TRIM(COALESCE(content_en, ''))) < 250
-                    OR TRIM(COALESCE(content_ar, '')) = TRIM(COALESCE(summary_ar, ''))
-                    OR TRIM(COALESCE(content_en, '')) = TRIM(COALESCE(summary_en, ''))
-                  )
+                   AND original_language IN ('ar', 'en')
+                   AND source_excerpt_captured_at IS NOT NULL
+                   AND LENGTH(TRIM(COALESCE(source_excerpt, ''))) >= 120
+                   AND (editorial_retry_after IS NULL OR editorial_retry_after <= NOW())
+                   AND CASE original_language
+                       WHEN 'ar' THEN (
+                           LENGTH(TRIM(COALESCE(content_ar, ''))) < %s
+                           OR COALESCE(array_length(regexp_split_to_array(TRIM(content_ar), E'\\\\s+'), 1), 0) < %s
+                           OR LENGTH(TRIM(COALESCE(summary_ar, ''))) < 40
+                           OR TRIM(COALESCE(content_ar, '')) = TRIM(COALESCE(summary_ar, ''))
+                       )
+                       ELSE (
+                           LENGTH(TRIM(COALESCE(content_en, ''))) < %s
+                           OR COALESCE(array_length(regexp_split_to_array(TRIM(content_en), E'\\\\s+'), 1), 0) < %s
+                           OR LENGTH(TRIM(COALESCE(summary_en, ''))) < 40
+                           OR TRIM(COALESCE(content_en, '')) = TRIM(COALESCE(summary_en, ''))
+                       )
+                   END
                 ORDER BY COALESCE(published_at, fetched_at) DESC, fetched_at DESC
                 LIMIT %s
-            """, (max(1, min(8, int(limit))),))
+            """, (
+                MIN_EDITORIAL_BODY_CHARS, MIN_EDITORIAL_BODY_WORDS,
+                MIN_EDITORIAL_BODY_CHARS, MIN_EDITORIAL_BODY_WORDS,
+                max(1, min(8, int(limit))),
+            ))
             return [dict(row) for row in cur.fetchall()]
-    except Exception:
+    except Exception as exc:
+        logger.warning("Editorial retry lookup failed (%s)", type(exc).__name__)
         return []
     finally:
         _release_db_connection(conn)
@@ -2615,7 +2689,7 @@ def _db_fetch_articles_needing_images(limit: int = 6) -> list[dict[str, Any]]:
                 SELECT slug, source_url, category, source_name, source_domain, image_url,
                        image_source, image_credit, image_credit_url, image_provider_url,
                        image_license_url, image_checked_at, image_safety_reviewed, image_relevance_verified, title_ar, title_en,
-                       summary_ar, summary_en, content_ar, content_en, published_at,
+                       summary_ar, summary_en, content_ar, content_en, content_origin_ar, content_origin_en, published_at,
                        fetched_at, read_minutes, original_language, is_demo
                 FROM world_pulse_articles
                  WHERE is_demo = FALSE
@@ -2808,8 +2882,8 @@ def _raw_from_stored_article(row: dict[str, Any]) -> dict[str, Any]:
     original_language = row.get("original_language", "en")
     if original_language not in {"ar", "en"}:
         original_language = "ar" if _looks_arabic(row.get("title_ar", "")) else "en"
-    title = row.get(f"title_{original_language}") or row.get("title_en") or row.get("title_ar") or ""
-    summary = row.get(f"summary_{original_language}") or row.get("summary_en") or row.get("summary_ar") or ""
+    title = row.get("source_title") or row.get(f"title_{original_language}") or row.get("title_en") or row.get("title_ar") or ""
+    summary = row.get("source_excerpt") or row.get(f"summary_{original_language}") or row.get("summary_en") or row.get("summary_ar") or ""
     return {
         "slug": row.get("slug") or _slug_for_url(row.get("source_url", "")),
         "source_url": row.get("source_url", ""),
@@ -2829,6 +2903,8 @@ def _raw_from_stored_article(row: dict[str, Any]) -> dict[str, Any]:
         "original_summary": summary,
         "original_language": original_language,
         "published_at": row.get("published_at"),
+        "source_excerpt_captured_at": row.get("source_excerpt_captured_at"),
+        "_source_evidence_available": bool(row.get("source_excerpt") and row.get("source_excerpt_captured_at")),
         "_database_backfill": True,
         "headline_only": _is_headline_only_domain(str(row.get("source_domain") or "")),
     }
@@ -2906,13 +2982,17 @@ def _db_upsert_many(articles: list[dict[str, Any]]) -> bool:
     sql = """
         INSERT INTO world_pulse_articles (
             slug, source_url, category, source_name, source_domain, image_url,
+            source_title, source_excerpt, source_excerpt_captured_at, editorial_retry_after,
             image_source, image_credit, image_credit_url, image_provider_url, image_license_url, image_checked_at,
             title_ar, title_en, summary_ar, summary_en, content_ar, content_en,
+            content_origin_ar, content_origin_en,
             published_at, fetched_at, read_minutes, original_language, is_demo
         ) VALUES (
             %(slug)s, %(source_url)s, %(category)s, %(source_name)s, %(source_domain)s, %(image_url)s,
+            %(source_title)s, %(source_excerpt)s, %(source_excerpt_captured_at)s, %(editorial_retry_after)s,
             %(image_source)s, %(image_credit)s, %(image_credit_url)s, %(image_provider_url)s, %(image_license_url)s, %(image_checked_at)s,
             %(title_ar)s, %(title_en)s, %(summary_ar)s, %(summary_en)s, %(content_ar)s, %(content_en)s,
+            %(content_origin_ar)s, %(content_origin_en)s,
             %(published_at)s, NOW(),
             %(read_minutes)s, %(original_language)s, FALSE
         )
@@ -2920,6 +3000,10 @@ def _db_upsert_many(articles: list[dict[str, Any]]) -> bool:
             category = EXCLUDED.category,
             source_name = EXCLUDED.source_name,
             source_domain = CASE WHEN EXCLUDED.source_domain <> '' THEN EXCLUDED.source_domain ELSE world_pulse_articles.source_domain END,
+            source_title = CASE WHEN EXCLUDED.source_excerpt <> '' THEN EXCLUDED.source_title ELSE world_pulse_articles.source_title END,
+            source_excerpt = CASE WHEN EXCLUDED.source_excerpt <> '' THEN EXCLUDED.source_excerpt ELSE world_pulse_articles.source_excerpt END,
+            source_excerpt_captured_at = COALESCE(EXCLUDED.source_excerpt_captured_at, world_pulse_articles.source_excerpt_captured_at),
+            editorial_retry_after = EXCLUDED.editorial_retry_after,
             image_url = CASE
                 WHEN EXCLUDED.image_source IN ('category', 'none') AND world_pulse_articles.image_source IN ('wikimedia_relevant', 'openverse_licensed', 'loc_open_access', 'nasa_images', 'artic_open_access', 'met_open_access', 'cleveland_museum_open_access', 'wellcome_open_access', 'presskit_approved', 'gemini_generated') AND world_pulse_articles.image_url <> ''
                     THEN world_pulse_articles.image_url
@@ -2951,6 +3035,8 @@ def _db_upsert_many(articles: list[dict[str, Any]]) -> bool:
             summary_en = CASE WHEN EXCLUDED.summary_en <> '' THEN EXCLUDED.summary_en ELSE world_pulse_articles.summary_en END,
             content_ar = CASE WHEN EXCLUDED.content_ar <> '' THEN EXCLUDED.content_ar ELSE world_pulse_articles.content_ar END,
             content_en = CASE WHEN EXCLUDED.content_en <> '' THEN EXCLUDED.content_en ELSE world_pulse_articles.content_en END,
+            content_origin_ar = CASE WHEN EXCLUDED.content_ar <> '' THEN EXCLUDED.content_origin_ar ELSE world_pulse_articles.content_origin_ar END,
+            content_origin_en = CASE WHEN EXCLUDED.content_en <> '' THEN EXCLUDED.content_origin_en ELSE world_pulse_articles.content_origin_en END,
             published_at = COALESCE(EXCLUDED.published_at, world_pulse_articles.published_at),
             fetched_at = NOW(),
             read_minutes = GREATEST(EXCLUDED.read_minutes, 1),
@@ -2959,7 +3045,13 @@ def _db_upsert_many(articles: list[dict[str, Any]]) -> bool:
     try:
         with conn.cursor() as cur:
             for article in articles:
-                cur.execute(sql, article)
+                values = {
+                    "source_title": "", "source_excerpt": "",
+                    "source_excerpt_captured_at": None, "editorial_retry_after": None,
+                    "content_origin_ar": "unknown", "content_origin_en": "unknown",
+                    **article,
+                }
+                cur.execute(sql, values)
         conn.commit()
         # Update the shared warm snapshot rather than forcing the next page view to
         # reconnect to PostgreSQL and rebuild the complete article pool.
@@ -3272,7 +3364,7 @@ def _image_search_query(title: str, context: str = "") -> str:
     context_phrase = _image_search_phrase(context, 4)
     seen = _image_tokens(headline_phrase)
     tail: list[str] = []
-    for word in re.findall(r"[A-Za-z0-9][A-Za-z0-9'’-]*|[\\u0600-\\u06ff]{3,}", context_phrase):
+    for word in re.findall(r"[A-Za-z0-9][A-Za-z0-9'’-]*|[\u0600-\u06ff]{3,}", context_phrase):
         key = word.casefold().strip("'-’")
         if len(key) < 3 or key in seen:
             continue
@@ -3511,7 +3603,7 @@ def _search_commons_image(title: str, lang: str, category: str = "world") -> dic
     query = _clean_text(_image_search_phrase(title, 4) or title, 160)
     if not query:
         return {}
-    best: tuple[float, dict[str, Any]] | None = None
+    ranked: list[tuple[float, dict[str, Any]]] = []
     try:
         params = {
             "action": "query", "generator": "search", "gsrsearch": query,
@@ -3585,9 +3677,14 @@ def _search_commons_image(title: str, lang: str, category: str = "world") -> dic
             "_image_relevance_evidence": evidence,
             "_image_relevance_score": score,
         }
-        if best is None or score > best[0]:
-            best = (score, result)
-    return best[1] if best else {}
+        ranked.append((score, result))
+    if not ranked:
+        return {}
+    ranked.sort(key=lambda entry: entry[0], reverse=True)
+    result = dict(ranked[0][1])
+    if len(ranked) > 1:
+        result["_image_candidates"] = [dict(item) for _score, item in ranked[1:MAX_IMAGE_CANDIDATE_REVIEWS]]
+    return result
 
 def _search_loc_open_access_image(title: str, lang: str = "en", category: str = "world") -> dict[str, str]:
     """Find relevant Library of Congress images only when the individual record marks reuse as permitted."""
@@ -4214,6 +4311,14 @@ def _catalogued_image_exists(image_id: str) -> bool:
 
 
 
+def _image_operation_timeout(story: dict[str, Any], configured_seconds: float) -> float:
+    """Keep nested image operations inside the enclosing enrichment deadline."""
+    deadline = story.get("_image_deadline")
+    if not isinstance(deadline, (int, float)):
+        return float(configured_seconds)
+    return max(0.0, min(float(configured_seconds), deadline - time.monotonic()))
+
+
 def _review_news_image_safety(
     image_bytes: bytes,
     mime_type: str,
@@ -4262,12 +4367,17 @@ Approve only when all safety flags are false, topic_match=true, safe_for_general
         ) if model
     ))
     attempt_budget = 2
+    credential_budget = MAX_GEMINI_IMAGE_RATE_LIMIT_FAILOVER_ATTEMPTS_PER_STORY
     attempts = 0
+    fast_account_failures = 0
     for model in review_models:
         model_had_transient_error = False
         for api_key in GEMINI_IMAGE_API_KEYS:
-            if attempts >= attempt_budget:
+            if attempts >= credential_budget or attempts - fast_account_failures >= attempt_budget:
                 break
+            timeout_seconds = _image_operation_timeout(story, GEMINI_IMAGE_REVIEW_TIMEOUT_SECONDS)
+            if timeout_seconds < 1:
+                return False, "review_deadline_reached"
             cooldown_key = _gemini_key_cooldown_state_key("image_review:" + model, api_key)
             remaining, _reason = _shared_gemini_cooldown_remaining(cooldown_key)
             if remaining > 0:
@@ -4277,7 +4387,7 @@ Approve only when all safety flags are false, topic_match=true, safe_for_general
                 client = genai.Client(
                     api_key=api_key,
                     http_options=types.HttpOptions(
-                        timeout=GEMINI_IMAGE_REVIEW_TIMEOUT_SECONDS * 1000,
+                        timeout=max(1000, int(timeout_seconds * 1000)),
                         retry_options=types.HttpRetryOptions(
                             attempts=1,
                             http_status_codes=[408, 500, 502, 503, 504],
@@ -4299,11 +4409,14 @@ Approve only when all safety flags are false, topic_match=true, safe_for_general
                     and payload.get("hate_or_extremist_symbolism") is False
                     and payload.get("topic_match") is True
                 )
-                try:
-                    confidence = float(payload.get("confidence") or 0)
-                except (TypeError, ValueError):
-                    confidence = 0.0
-                if not approved or confidence < 0.75:
+                confidence_value = payload.get("confidence")
+                confidence = (
+                    float(confidence_value)
+                    if isinstance(confidence_value, (int, float)) and not isinstance(confidence_value, bool)
+                    else 0.0
+                )
+                # NaN and infinity must not pass the fail-closed comparison.
+                if not approved or not (0.75 <= confidence <= 1.0):
                     logger.info(
                         "Image rejected by visual review: provider=%s model=%s confidence=%.2f",
                         str(story.get("image_source") or "catalogue"), model, confidence,
@@ -4316,9 +4429,11 @@ Approve only when all safety flags are false, topic_match=true, safe_for_general
                 return True, "approved"
             except Exception as exc:
                 if _is_gemini_rate_limit_error(exc):
+                    fast_account_failures += 1
                     _persist_shared_gemini_cooldown("rate_limited_429", state_key=cooldown_key)
                     continue
                 if _is_gemini_auth_error(exc):
+                    fast_account_failures += 1
                     _persist_shared_gemini_cooldown("authentication_error", state_key=cooldown_key)
                     continue
                 if _is_gemini_transient_server_error(exc):
@@ -4334,7 +4449,7 @@ Approve only when all safety flags are false, topic_match=true, safe_for_general
                     model, type(exc).__name__,
                 )
                 return False, "review_provider_error"
-        if attempts >= attempt_budget:
+        if attempts >= credential_budget or attempts - fast_account_failures >= attempt_budget:
             break
         if model_had_transient_error:
             continue
@@ -4350,10 +4465,8 @@ def _cache_reusable_image(result: dict[str, Any], story: dict[str, Any] | None =
     story_context = dict(story or {})
     story_context["image_source"] = source
 
-    def cache_required_fallback() -> dict[str, Any]:
-        """Never hotlink Art Institute images that the browser may block by CORP."""
-        if source != "artic_open_access":
-            return result
+    def cache_required_fallback(reason: str = "cache_unavailable") -> dict[str, Any]:
+        """A failed download/storage attempt must never expose an unreviewed hotlink."""
         safe = dict(result)
         safe.update({
             "image_url": "",
@@ -4364,9 +4477,12 @@ def _cache_reusable_image(result: dict[str, Any], story: dict[str, Any] | None =
             "image_license_url": "",
             "image_safety_reviewed": False,
             "image_relevance_verified": False,
+            "_image_review_reason": reason,
         })
         return safe
 
+    if _image_operation_timeout(story_context, IMAGE_DOWNLOAD_TIMEOUT_SECONDS) < 1:
+        return cache_required_fallback("review_deadline_reached")
     if not image_url.startswith("https://") or not _image_reuse_rights_verified(result):
         return cache_required_fallback()
     source_url = image_url
@@ -4421,9 +4537,7 @@ def _cache_reusable_image(result: dict[str, Any], story: dict[str, Any] | None =
             return cache_required_fallback()
         safe, reason = _review_news_image_safety(stored[0], stored[1], story_context)
         if not safe:
-            rejected = dict(result)
-            rejected.update({"image_url": "", "image_source": "none", "image_safety_reviewed": False, "image_relevance_verified": False})
-            return rejected
+            return cache_required_fallback(reason)
         cached = dict(result)
         cached.update({
             "image_url": "/media/catalogued/" + image_id,
@@ -4441,7 +4555,10 @@ def _cache_reusable_image(result: dict[str, Any], story: dict[str, Any] | None =
                 "User-Agent": "WorldPulseNews/2.1 (+licensed image caching)",
             },
         )
-        with urlopen(request_obj, timeout=IMAGE_DOWNLOAD_TIMEOUT_SECONDS) as response:
+        download_timeout = _image_operation_timeout(story_context, IMAGE_DOWNLOAD_TIMEOUT_SECONDS)
+        if download_timeout < 1:
+            return cache_required_fallback("review_deadline_reached")
+        with urlopen(request_obj, timeout=download_timeout) as response:
             image_bytes = response.read(MAX_SOURCE_IMAGE_BYTES + 1)
     except Exception as exc:
         logger.debug("Licensed image download failed (source=%s error=%s)", source, type(exc).__name__)
@@ -4461,14 +4578,6 @@ def _cache_reusable_image(result: dict[str, Any], story: dict[str, Any] | None =
             if image_format not in {"JPEG", "PNG", "WEBP"} or width < 300 or height < 180 or width * height > MAX_IMAGE_PIXELS:
                 return cache_required_fallback()
             opened.verify()
-        mime_type = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}[image_format]
-        safe, reason = _review_news_image_safety(image_bytes, mime_type, story_context)
-        if not safe:
-            logger.info("Licensed image rejected before storage: provider=%s reason=%s", source, reason)
-            rejected = dict(result)
-            rejected.update({"image_url": "", "image_source": "none", "image_safety_reviewed": False, "image_relevance_verified": False})
-            return rejected
-
         # Persist a standard, optimized 16:9-ish web image rather than large originals.
         # The original source, creator and exact license URL remain attached to this row.
         with Image.open(io.BytesIO(image_bytes)) as opened:
@@ -4486,10 +4595,18 @@ def _cache_reusable_image(result: dict[str, Any], story: dict[str, Any] | None =
             mime_type = "image/jpeg"
         if not image_bytes:
             return cache_required_fallback()
+        # Review the exact normalized pixels that readers will see, rather than a
+        # multi-megabyte original with different EXIF orientation/transparency.
+        safe, reason = _review_news_image_safety(image_bytes, mime_type, story_context)
+        if not safe:
+            logger.info("Licensed image rejected before storage: provider=%s reason=%s", source, reason)
+            return cache_required_fallback(reason)
     except Exception as exc:
         logger.debug("Licensed image bytes failed verification/optimization (source=%s error=%s)", source, type(exc).__name__)
         return cache_required_fallback()
 
+    if _image_operation_timeout(story_context, 2) < 1:
+        return cache_required_fallback("review_deadline_reached")
     if not _ensure_schema():
         return cache_required_fallback()
     conn = _connect_db()
@@ -4734,8 +4851,8 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
     # Editorial-model outages must not suppress image generation. Image calls have
     # their own persisted image-wide and per-credential cooldowns below.
     shared_remaining, shared_reason = _shared_gemini_cooldown_remaining(GEMINI_IMAGE_COOLDOWN_STATE_KEY)
-    # Ignore legacy image-wide 429 cooldowns; current rate limits are per account.
-    if shared_remaining > 0 and shared_reason != "rate_limited_429":
+    # Legacy account-level failures must not suppress other independent credentials.
+    if shared_remaining > 0 and shared_reason not in {"rate_limited_429", "authentication_error"}:
         logger.info("Gemini image generation skipped due to shared cooldown (%s)", shared_reason)
         return {}
     prompt = _build_gemini_image_prompt(raw)
@@ -4751,6 +4868,10 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
         image_rate_limit_failover_attempts = 0
         image_model_cooldown_name = f"image:{GEMINI_IMAGE_MODEL}"
         for key_index, image_api_key in enumerate(image_api_keys):
+            timeout_seconds = _image_operation_timeout(raw, GEMINI_IMAGE_TIMEOUT_SECONDS)
+            if timeout_seconds < 1:
+                logger.info("Gemini image generation stopped at the enrichment deadline")
+                return {}
             key_cooldown, key_cooldown_reason = _shared_gemini_cooldown_remaining(
                 _gemini_key_cooldown_state_key(image_model_cooldown_name, image_api_key)
             )
@@ -4778,7 +4899,7 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
             client = genai.Client(
                 api_key=image_api_key,
                 http_options=types.HttpOptions(
-                    timeout=GEMINI_IMAGE_TIMEOUT_SECONDS * 1000,
+                    timeout=max(1000, int(timeout_seconds * 1000)),
                     retry_options=types.HttpRetryOptions(
                         attempts=1,
                         http_status_codes=[408, 500, 502, 503, 504],
@@ -4815,15 +4936,24 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
                     if key_index < len(image_api_keys) - 1:
                         continue
                     raise
-                if _is_gemini_auth_error(image_exc) and key_index < len(image_api_keys) - 1:
+                if _is_gemini_auth_error(image_exc):
                     last_auth_error = image_exc
+                    # Authentication failures are fast and account-specific, just
+                    # like quota rejections. They must not cool down untried keys.
+                    image_rate_limit_failover_active = True
+                    image_rate_limit_failover_attempts += 1
+                    _persist_shared_gemini_cooldown(
+                        "authentication_error",
+                        state_key=_gemini_key_cooldown_state_key(image_model_cooldown_name, image_api_key),
+                    )
                     logger.warning(
                         "Gemini image key rejected; trying configured fallback credential (%d/%d, status=%s)",
                         key_index + 1,
                         len(image_api_keys),
                         getattr(image_exc, "status_code", None) or getattr(image_exc, "code", None) or "unknown",
                     )
-                    continue
+                    if key_index < len(image_api_keys) - 1:
+                        continue
                 raise
         if interaction is None:
             if last_auth_error is not None:
@@ -4858,6 +4988,8 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
             logger.warning("Generated illustration rejected by visual review: reason=%s", safety_reason)
             return {}
         storage_prompt = ("admin-manual: " if manual_admin else "automatic: ") + prompt
+        if _image_operation_timeout(raw, 2) < 1:
+            return {}
         image_id = _store_gemini_generated_image(stored_bytes, storage_prompt)
         if not image_id:
             raise RuntimeError("Persistent storage for generated images is unavailable")
@@ -4906,9 +5038,9 @@ def _generate_gemini_article_image(raw: dict[str, Any], *, manual_admin: bool = 
                 "at": datetime.now(timezone.utc).isoformat(),
                 "cooldown_until": cooldown_until,
             })
-        if transient_server_error or authentication_error:
+        if transient_server_error:
             _persist_shared_gemini_cooldown(
-                "transient_server_error" if transient_server_error else "authentication_error",
+                "transient_server_error",
                 state_key=GEMINI_IMAGE_COOLDOWN_STATE_KEY,
             )
         return {}
@@ -4931,10 +5063,17 @@ def _search_openverse_image(title: str, lang: str = "en", category: str = "world
 def _search_image_provider_group(
     group_name: str,
     finders: tuple[tuple[str, Any], ...],
-) -> dict[str, str]:
+    *,
+    deadline: float | None = None,
+) -> dict[str, Any]:
     """Search a small group concurrently and choose the best topic-match score."""
     active = [(key, finder) for key, finder in finders if _control_enabled(key, True)]
     if not active:
+        return {}
+    timeout = IMAGE_PROVIDER_GROUP_TIMEOUT_SECONDS
+    if deadline is not None:
+        timeout = min(timeout, max(0.0, deadline - time.monotonic()))
+    if timeout < 0.1:
         return {}
 
     executor = ThreadPoolExecutor(max_workers=min(6, len(active)))
@@ -4944,7 +5083,7 @@ def _search_image_provider_group(
         # The HTTP timeout does not include all JSON decoding, metadata parsing, and
         # relevance scoring. Keep a little bounded headroom so a valid result is not
         # discarded merely because local response processing outlasted the socket timeout.
-        for future in as_completed(futures, timeout=IMAGE_PROVIDER_GROUP_TIMEOUT_SECONDS):
+        for future in as_completed(futures, timeout=timeout):
             key = futures[future]
             try:
                 result = future.result()
@@ -4961,14 +5100,25 @@ def _search_image_provider_group(
                 future.cancel()
         executor.shutdown(wait=False, cancel_futures=True)
 
-    ranked = [
-        (float(results[key].get("_image_relevance_score") or 0.0), -index, key, results[key])
-        for index, (key, _finder) in enumerate(active)
-        if results.get(key)
-    ]
+    ranked = []
+    for index, (key, _finder) in enumerate(active):
+        selected = results.get(key)
+        if not selected:
+            continue
+        for candidate in [selected, *(selected.get("_image_candidates") or [])]:
+            candidate = dict(candidate)
+            candidate.pop("_image_candidates", None)
+            ranked.append((float(candidate.get("_image_relevance_score") or 0.0), -index, key, candidate))
     if ranked:
-        score, _priority, key, selected = max(ranked, key=lambda entry: (entry[0], entry[1]))
+        ranked.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
+        score, _priority, key, selected = ranked[0]
         result = dict(selected)
+        alternatives = [
+            dict(candidate) for candidate_score, _rank, _key, candidate in ranked[1:]
+            if candidate_score >= MIN_IMAGE_RELEVANCE_SCORE
+        ][:MAX_IMAGE_CANDIDATE_REVIEWS - 1]
+        if alternatives:
+            result["_image_candidates"] = alternatives
         logger.info(
             "Image provider matched: provider=%s group=%s relevance=%.3f",
             key.removeprefix("image:"), group_name, score,
@@ -4984,7 +5134,8 @@ def _search_any_reusable_image(
     category: str = "world",
     *,
     open_only: bool = False,
-) -> dict[str, str]:
+    deadline: float | None = None,
+) -> dict[str, Any]:
     # Start with the three general-purpose open catalogues. Running every specialist
     # museum/source in the first pool created seven parallel tasks behind a six-worker
     # limit and caused the whole pool deadline to expire even when a useful photo existed.
@@ -4993,7 +5144,8 @@ def _search_any_reusable_image(
         ("image:wikimedia_relevant", lambda: _search_commons_image(title, lang, category)),
         ("image:loc_open_access", lambda: _search_loc_open_access_image(title, lang, category)),
     )
-    result = _search_image_provider_group("open_catalogues", primary_catalogues)
+    group_options = {"deadline": deadline} if deadline is not None else {}
+    result = _search_image_provider_group("open_catalogues", primary_catalogues, **group_options)
     if result:
         return result
 
@@ -5015,7 +5167,7 @@ def _search_any_reusable_image(
             "image:smithsonian_open_access", lambda: _search_smithsonian_open_access_image(title, category)
         ))
     if specialist_catalogues:
-        result = _search_image_provider_group("specialist_catalogues", tuple(specialist_catalogues))
+        result = _search_image_provider_group("specialist_catalogues", tuple(specialist_catalogues), **group_options)
         if result:
             return result
 
@@ -5028,13 +5180,15 @@ def _search_any_reusable_image(
         ("image:nasa_images", lambda: _search_nasa_image(title, lang, category)),
         ("image:presskit_approved", lambda: _search_approved_presskit_image(title, category)),
     )
-    return _search_image_provider_group("fallback_catalogues", fallback_catalogues)
+    return _search_image_provider_group("fallback_catalogues", fallback_catalogues, **group_options)
 
 def _search_article_image_with_variants(
     title: str,
     context: str,
     lang: str = "en",
     category: str = "world",
+    *,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     """Search only for the reported subject; no broad section stock-photo fallback."""
     variants = _image_search_query_variants(title, context, category)
@@ -5045,42 +5199,48 @@ def _search_article_image_with_variants(
             _english_image_anchor_query(title, context),
         ) if phrase
     ]
-    best: dict[str, Any] = {}
-    best_score = 0.0
+    eligible: dict[str, tuple[float, dict[str, Any]]] = {}
     for index, query in enumerate(variants):
-        result = _search_any_reusable_image(query, lang, category, open_only=index > 0)
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        options = {"deadline": deadline} if deadline is not None else {}
+        result = _search_any_reusable_image(query, lang, category, open_only=index > 0, **options)
         if not result:
             continue
-        evidence = _clean_text(
-            result.get("_image_relevance_evidence") or result.get("image_title") or "",
-            1800,
-        )
-        if not evidence:
-            continue
-        provider_score = float(result.get("_image_relevance_score") or 0.0)
-        story_score = max(
-            (_image_match_score(reference, evidence) for reference in story_references),
-            default=0.0,
-        )
-        score = min(provider_score, story_score) if provider_score > 0 and story_score > 0 else 0.0
-        if score < MIN_IMAGE_RELEVANCE_SCORE:
-            logger.info(
-                "Image candidate rejected: source=%s provider_score=%.3f story_score=%.3f minimum=%.2f",
-                result.get("image_source", "unknown"), provider_score, story_score, MIN_IMAGE_RELEVANCE_SCORE,
+        for candidate in [result, *(result.get("_image_candidates") or [])]:
+            evidence = _clean_text(
+                candidate.get("_image_relevance_evidence") or candidate.get("image_title") or "", 1800,
             )
-            continue
-        if score > best_score:
-            best_score = score
-            best = dict(result)
-            best["_image_relevance_score"] = score
-        if score >= 0.70:
+            if not evidence:
+                continue
+            provider_score = float(candidate.get("_image_relevance_score") or 0.0)
+            story_score = max(
+                (_image_match_score(reference, evidence) for reference in story_references), default=0.0,
+            )
+            score = min(provider_score, story_score) if provider_score > 0 and story_score > 0 else 0.0
+            if score < MIN_IMAGE_RELEVANCE_SCORE:
+                logger.info(
+                    "Image candidate rejected: source=%s provider_score=%.3f story_score=%.3f minimum=%.2f",
+                    candidate.get("image_source", "unknown"), provider_score, story_score, MIN_IMAGE_RELEVANCE_SCORE,
+                )
+                continue
+            image_url = str(candidate.get("image_url") or "")
+            if image_url and (image_url not in eligible or score > eligible[image_url][0]):
+                record = dict(candidate)
+                record.pop("_image_candidates", None)
+                record.pop("_image_relevance_score", None)
+                record.pop("_image_relevance_evidence", None)
+                record["image_relevance_verified"] = True
+                record["image_safety_reviewed"] = False
+                eligible[image_url] = (score, record)
+        if eligible and max(score for score, _candidate in eligible.values()) >= 0.70:
             break
-    if not best:
+    if not eligible:
         return {}
-    best.pop("_image_relevance_score", None)
-    best.pop("_image_relevance_evidence", None)
-    best["image_relevance_verified"] = True
-    best["image_safety_reviewed"] = False
+    ranked = sorted(eligible.values(), key=lambda entry: entry[0], reverse=True)[:MAX_IMAGE_CANDIDATE_REVIEWS]
+    best_score, best = ranked[0]
+    if len(ranked) > 1:
+        best["_image_candidates"] = [candidate for _score, candidate in ranked[1:]]
     logger.info(
         "Image metadata matched story; visual review pending: provider=%s score=%.3f",
         best.get("image_source", "unknown"), best_score,
@@ -5101,7 +5261,7 @@ def _reserve_gemini_image_slots(pending_count: int) -> int:
         guard_reasons.append("daily_limit_zero")
     if not GEMINI_IMAGE_GENERATION_ENABLED:
         guard_reasons.append("environment_disabled")
-    if not GEMINI_API_KEY:
+    if not (GEMINI_IMAGE_API_KEYS or GEMINI_API_KEY):
         guard_reasons.append("api_key_missing")
     if genai is None or types is None:
         guard_reasons.append("sdk_unavailable")
@@ -5109,7 +5269,7 @@ def _reserve_gemini_image_slots(pending_count: int) -> int:
         logger.info(
             "Gemini image slots not reserved: reasons=%s pending=%d per_refresh=%d daily_limit=%d api_key_configured=%s sdk_loaded=%s",
             ",".join(guard_reasons), pending_count, MAX_GEMINI_IMAGES_PER_REFRESH,
-            MAX_GEMINI_IMAGES_PER_24H, bool(GEMINI_API_KEY), genai is not None and types is not None,
+            MAX_GEMINI_IMAGES_PER_24H, bool(GEMINI_IMAGE_API_KEYS or GEMINI_API_KEY), genai is not None and types is not None,
         )
         return 0
 
@@ -5121,7 +5281,7 @@ def _reserve_gemini_image_slots(pending_count: int) -> int:
         return 0
 
     shared_image_remaining, shared_image_reason = _shared_gemini_cooldown_remaining(GEMINI_IMAGE_COOLDOWN_STATE_KEY)
-    if shared_image_remaining > 0:
+    if shared_image_remaining > 0 and shared_image_reason not in {"rate_limited_429", "authentication_error"}:
         logger.info(
             "Gemini image slots unavailable due to shared cooldown (%s, about %d seconds remaining)",
             shared_image_reason, shared_image_remaining,
@@ -5162,6 +5322,32 @@ def _reserve_gemini_image_slots(pending_count: int) -> int:
         )
     return reserve_count
 
+def _verified_previous_image(raw: dict[str, Any]) -> dict[str, Any]:
+    """Return an already approved fallback; legacy or disabled sources stay excluded."""
+    rejected = raw.get("_image_revalidation_rejected")
+    if isinstance(rejected, threading.Event) and rejected.is_set():
+        return {}
+    previous = raw.get("_fallback_cached_image")
+    if not isinstance(previous, dict):
+        return {}
+    source = str(previous.get("image_source") or "")
+    if (
+        previous.get("image_safety_reviewed") is not True
+        or previous.get("image_relevance_verified") is not True
+        or not _image_license_verified(previous)
+        or not _control_enabled(f"image:{source}", True)
+    ):
+        return {}
+    # On periodic revalidation, only immutable bytes stored by this site can be
+    # retained through a provider outage. Remote hotlinks may have changed.
+    if raw.get("_revalidating_cached_image") and not re.fullmatch(
+        r"/media/(?:catalogued/[a-f0-9]{40}|generated/[a-f0-9]{32})",
+        str(previous.get("image_url") or ""),
+    ):
+        return {}
+    return dict(previous)
+
+
 def _resolve_article_image(raw: dict[str, Any]) -> dict[str, Any]:
     existing = str(raw.get("image_url") or "").strip()
     source = str(raw.get("image_source") or "")
@@ -5194,30 +5380,74 @@ def _resolve_article_image(raw: dict[str, Any]) -> dict[str, Any]:
                 "image_relevance_verified": True,
             }
 
+    previous = _verified_previous_image(raw)
+    if previous and raw.get("_revalidating_cached_image"):
+        previous_url = str(previous["image_url"])
+        image_id = previous_url.rsplit("/", 1)[-1]
+        stored = (
+            _read_catalogued_image(image_id)
+            if previous_url.startswith("/media/catalogued/")
+            else _read_gemini_generated_image(image_id)
+        )
+        safe, reason = (
+            _review_news_image_safety(stored[0], stored[1], raw)
+            if stored else (False, "cached_bytes_unavailable")
+        )
+        if safe or reason != "unsafe_or_off_topic":
+            # A failed API/database check is not evidence that previously approved,
+            # immutable pixels became unsafe. Do not erase the article's image link.
+            previous["image_checked_at"] = datetime.now(timezone.utc)
+            logger.info("Stored image revalidation: retained=%s reason=%s", True, reason)
+            return previous
+        # An explicit unsafe/off-topic verdict invalidates the previous photo.
+        rejected = raw.get("_image_revalidation_rejected")
+        if isinstance(rejected, threading.Event):
+            rejected.set()
+        raw.pop("_fallback_cached_image", None)
+
     search_title = _clean_text(raw.get("image_search_title") or raw.get("original_title") or "", 240)
     search_context = _clean_text(
         raw.get("image_search_context") or raw.get("original_summary") or "", 600
     )
     # Search context + headline first, then fall back to a concise headline search.
+    search_options: dict[str, Any] = {}
+    if isinstance(raw.get("_image_deadline"), (int, float)):
+        # Reserve most of the batch for image download, visual review and storage.
+        search_options["deadline"] = min(
+            raw["_image_deadline"] - 20,
+            time.monotonic() + 25,
+        )
     result = _search_article_image_with_variants(
         search_title,
         search_context,
         str(raw.get("original_language") or "en"),
         str(raw.get("category") or "world"),
+        **search_options,
     )
     if result:
-        result = _cache_reusable_image(result, raw)
-        result["image_checked_at"] = datetime.now(timezone.utc)
-        if result.get("image_url") and result.get("image_safety_reviewed") is True:
-            return result
+        candidates = [result, *(result.get("_image_candidates") or [])][:MAX_IMAGE_CANDIDATE_REVIEWS]
+        for candidate in candidates:
+            if _image_operation_timeout(raw, 2) < 1:
+                break
+            candidate = dict(candidate)
+            candidate.pop("_image_candidates", None)
+            reviewed = _cache_reusable_image(candidate, raw)
+            reviewed["image_checked_at"] = datetime.now(timezone.utc)
+            if reviewed.get("image_url") and reviewed.get("image_safety_reviewed") is True:
+                return reviewed
+            if reviewed.get("_image_review_reason") in {
+                "review_not_configured", "all_review_credentials_cooling_down",
+                "review_provider_unavailable", "review_deadline_reached",
+            }:
+                break
     # Only use the separately budgeted Gemini feature when no eligible sourced image was found.
-    if search_title and raw.get("_allow_ai_image_generation"):
+    if search_title and raw.get("_allow_ai_image_generation") and _image_operation_timeout(raw, 2) >= 1:
         generated = _generate_gemini_article_image(raw)
         if generated:
             return generated
 
-    fallback = raw.get("_fallback_cached_image")
-    if isinstance(fallback, dict) and not raw.get("_revalidating_cached_image"):
+    fallback = _verified_previous_image(raw)
+    if fallback:
         fallback_source = str(fallback.get("image_source") or "")
         fallback_url = str(fallback.get("image_url") or "")
         if (
@@ -5262,6 +5492,8 @@ def _enrich_article_images(raw_articles: list[dict[str, Any]], *, force_refresh:
     for item in raw_articles:
         source_url = str(item.get("source_url") or "")
         input_source = str(item.get("image_source") or "")
+        original_image = dict(item)
+        cached = dict(known_images.get(source_url) or {})
         input_checked = item.get("image_checked_at")
         if isinstance(input_checked, str):
             try:
@@ -5288,13 +5520,24 @@ def _enrich_article_images(raw_articles: list[dict[str, Any]], *, force_refresh:
             "image_safety_reviewed": False,
             "image_relevance_verified": False,
         })
-        cached = known_images.get(source_url)
+        if (
+            original_image.get("image_relevance_verified") is True
+            and _image_license_verified(original_image)
+            and _control_enabled(f"image:{input_source}", True)
+        ):
+            item["_fallback_cached_image"] = {
+                key: original_image.get(key)
+                for key in (
+                    "image_url", "image_source", "image_credit", "image_credit_url",
+                    "image_provider_url", "image_license_url", "image_checked_at",
+                    "image_safety_reviewed", "image_relevance_verified",
+                )
+            }
         cached_source = str((cached or {}).get("image_source") or "")
         if (
             cached and cached.get("image_url") and cached_source in TRUSTED_REUSABLE_IMAGE_SOURCES
             and cached.get("image_safety_reviewed") is True
             and cached.get("image_relevance_verified") is True
-            and not item.get("_revalidating_cached_image")
             and _control_enabled(f"image:{cached_source}", True)
         ):
             checked = cached.get("image_checked_at")
@@ -5308,6 +5551,7 @@ def _enrich_article_images(raw_articles: list[dict[str, Any]], *, force_refresh:
             if (
                 isinstance(checked, datetime)
                 and not force_refresh
+                and not item.get("_revalidating_cached_image")
                 and (now_utc - checked.astimezone(timezone.utc)).total_seconds() < IMAGE_CACHE_MAX_AGE_SECONDS
             ):
                 for key in (
@@ -5325,10 +5569,16 @@ def _enrich_article_images(raw_articles: list[dict[str, Any]], *, force_refresh:
                 )
             }
 
-    pending = [
+    needing_lookup = [
         item for item in raw_articles
         if not item.get("image_url") and str(item.get("source_url") or "") not in skip_image_lookup
-    ][:MAX_IMAGE_LOOKUPS_PER_REFRESH]
+    ]
+    pending = needing_lookup[:MAX_IMAGE_LOOKUPS_PER_REFRESH]
+    # A bounded batch must not clear photos on items it never had capacity to inspect.
+    for item in needing_lookup[MAX_IMAGE_LOOKUPS_PER_REFRESH:]:
+        previous = _verified_previous_image(item)
+        if previous:
+            item.update(previous)
     if not pending:
         return
 
@@ -5340,9 +5590,17 @@ def _enrich_article_images(raw_articles: list[dict[str, Any]], *, force_refresh:
     providers: dict[str, int] = {}
     errors = 0
     batch_started = time.monotonic()
+    batch_deadline = batch_started + max(0.1, IMAGE_ENRICHMENT_BATCH_TIMEOUT_SECONDS - 1)
     # Two simultaneous image decodes balance refresh throughput with the 512 MiB host limit.
     pool = ThreadPoolExecutor(max_workers=2)
-    futures = {pool.submit(_resolve_article_image, item): item for item in pending}
+    futures = {}
+    for item in pending:
+        # Running futures must not mutate an article after the outer deadline has
+        # persisted its fallback. Only the event communicates an explicit rejection.
+        item["_image_revalidation_rejected"] = threading.Event()
+        worker_item = dict(item)
+        worker_item["_image_deadline"] = batch_deadline
+        futures[pool.submit(_resolve_article_image, worker_item)] = item
     completed: set[Any] = set()
     timed_out = False
     try:
@@ -5386,7 +5644,7 @@ def _enrich_article_images(raw_articles: list[dict[str, Any]], *, force_refresh:
     if timed_out:
         for future in not_completed:
             item = futures[future]
-            fallback = item.get("_fallback_cached_image")
+            fallback = _verified_previous_image(item)
             if isinstance(fallback, dict):
                 fallback_url = str(fallback.get("image_url") or "")
                 fallback_source = str(fallback.get("image_source") or "")
@@ -5890,7 +6148,10 @@ def _collect_rss_articles() -> list[dict[str, Any]]:
         if task not in seen_tasks:
             seen_tasks.add(task)
             unique_tasks.append(task)
-    tasks = unique_tasks
+    # Native publisher feeds carry the evidence needed by the article-quality
+    # gate. Schedule them before title-only discovery queries so a batch deadline
+    # cannot systematically discard every useful feed at the end of the queue.
+    tasks = sorted(unique_tasks, key=lambda task: task[2][0] != DIRECT_RSS_SENTINEL)
 
     by_category: dict[str, list[dict[str, Any]]] = {key: [] for key in CATEGORY_NAMES}
     batch_started = time.monotonic()
@@ -5997,9 +6258,14 @@ def _collect_rss_articles() -> list[dict[str, Any]]:
     accepted_signatures: list[tuple[str, str, Any, set[str]]] = []
     dedupe_started = time.monotonic()
     for category in CATEGORY_NAMES:
-        candidates = sorted(by_category[category],
-                            key=lambda item: item.get("published_at") or datetime(1970, 1, 1, tzinfo=timezone.utc),
-                            reverse=True)
+        candidates = sorted(
+            by_category[category],
+            key=lambda item: (
+                _rss_candidate_is_queueable(item),
+                item.get("published_at") or datetime(1970, 1, 1, tzinfo=timezone.utc),
+            ),
+            reverse=True,
+        )
         for item in candidates:
             url = str(item.get("source_url") or "")
             url_key = _canonical_story_url(url)
@@ -6067,7 +6333,10 @@ def _collect_rss_articles() -> list[dict[str, Any]]:
         for language in ("ar", "en"):
             by_category_language[(category, language)] = sorted(
                 (item for item in cleaned[category] if str(item.get("original_language") or "").casefold() == language),
-                key=lambda item: item.get("published_at") or item.get("fetched_at") or datetime(1970, 1, 1, tzinfo=timezone.utc),
+                key=lambda item: (
+                    _rss_candidate_is_queueable(item),
+                    item.get("published_at") or item.get("fetched_at") or datetime(1970, 1, 1, tzinfo=timezone.utc),
+                ),
                 reverse=True,
             )
     for round_index in range(RSS_CANDIDATES_PER_CATEGORY):
@@ -6183,6 +6452,12 @@ def _base_article(raw: dict[str, Any]) -> dict[str, Any]:
         "category": raw.get("category") or "world",
         "source_name": raw.get("source_name") or "",
         "source_domain": raw.get("source_domain") or "",
+        "source_title": title,
+        "source_excerpt": source_excerpt if not headline_only else "",
+        "source_excerpt_captured_at": (
+            raw.get("source_excerpt_captured_at") or datetime.now(timezone.utc)
+        ) if source_excerpt and not headline_only else None,
+        "editorial_retry_after": None,
         "image_url": raw.get("image_url") or "",
         "image_source": raw.get("image_source") or ("none" if not raw.get("image_url") else "publisher_rss"),
         "image_credit": raw.get("image_credit", ""),
@@ -6198,12 +6473,97 @@ def _base_article(raw: dict[str, Any]) -> dict[str, Any]:
         # as source-language detail text. Do not invent a full report or translate it.
         "content_ar": usable_excerpt if original_lang == "ar" and not headline_only else "",
         "content_en": usable_excerpt if original_lang == "en" and not headline_only else "",
+        "content_origin_ar": "source_excerpt" if original_lang == "ar" and usable_excerpt and not headline_only else "unknown",
+        "content_origin_en": "source_excerpt" if original_lang == "en" and usable_excerpt and not headline_only else "unknown",
         "published_at": raw.get("published_at"),
         "read_minutes": 1,
         "original_language": original_lang,
         "is_demo": False,
         "fetched_at": datetime.now(timezone.utc),
     }
+
+
+def _capture_rss_source_evidence(raw_articles: list[dict[str, Any]]) -> int:
+    """Refresh genuine source evidence for existing URLs, never from edited copy."""
+    evidence: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    for raw in raw_articles[:MAX_RSS_CANDIDATES]:
+        source_url = str(raw.get("source_url") or "")
+        domain = str(raw.get("source_domain") or "")
+        category = str(raw.get("category") or "")
+        language = str(raw.get("original_language") or "")
+        if (
+            not source_url or source_url in seen_urls
+            or not _rss_candidate_is_queueable(raw)
+            or not _source_domain_for_category(category, language, domain)
+            or not _control_enabled(f"news:{category}:{language}:{domain}", True)
+            or _publisher_requires_license(str(raw.get("source_name") or ""), (source_url,))
+        ):
+            continue
+        seen_urls.add(source_url)
+        evidence.append({
+            "source_url": source_url,
+            "original_language": language,
+            "source_title": _clean_text(raw.get("original_title") or "", 350),
+            "source_excerpt": _clean_text(raw.get("original_summary") or "", 900),
+        })
+    if not evidence or not _ensure_schema():
+        return 0
+    conn = _connect_db()
+    if conn is None:
+        return 0
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                UPDATE world_pulse_articles AS article
+                SET source_title = evidence.source_title,
+                    source_excerpt = evidence.source_excerpt,
+                    source_excerpt_captured_at = NOW(),
+                    editorial_retry_after = NULL
+                FROM jsonb_to_recordset(%s::jsonb) AS evidence(
+                    source_url TEXT, original_language TEXT, source_title TEXT, source_excerpt TEXT
+                )
+                WHERE article.source_url = evidence.source_url
+                  AND article.original_language = evidence.original_language
+                  AND article.is_demo = FALSE AND article.is_hidden = FALSE
+                  AND (article.source_excerpt_captured_at IS NULL
+                       OR article.source_excerpt IS DISTINCT FROM evidence.source_excerpt)
+            """, (json.dumps(evidence, ensure_ascii=False),))
+            updated = max(0, cur.rowcount)
+        conn.commit()
+        return updated
+    except Exception as exc:
+        conn.rollback()
+        logger.warning("Could not retain RSS source evidence (%s)", type(exc).__name__)
+        return 0
+    finally:
+        _release_db_connection(conn)
+
+
+def _defer_editorial_retries(raw_articles: list[dict[str, Any]]) -> None:
+    """Let other archive rows progress when one source cannot support a fuller brief."""
+    urls = list(dict.fromkeys(
+        str(raw.get("source_url") or "")
+        for raw in raw_articles if raw.get("source_url")
+    ))
+    if not urls or not _ensure_schema():
+        return
+    conn = _connect_db()
+    if conn is None:
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                UPDATE world_pulse_articles
+                SET editorial_retry_after = NOW() + INTERVAL '30 minutes'
+                WHERE source_url = ANY(%s) AND is_demo = FALSE
+            """, (urls,))
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        logger.warning("Could not defer editorial retries (%s)", type(exc).__name__)
+    finally:
+        _release_db_connection(conn)
 
 
 def _repair_existing_articles_from_rss(
@@ -6299,16 +6659,19 @@ def _repair_existing_articles_from_rss(
                 # Columns are selected only from the hard-coded ar/en allowlist above.
                 summary_col = item["summary_col"]
                 content_col = item["content_col"]
+                origin_col = f"content_origin_{item['lang']}"
                 cur.execute(
                     f"""UPDATE world_pulse_articles
                         SET {summary_col} = CASE WHEN %s THEN %s ELSE {summary_col} END,
-                            {content_col} = CASE WHEN %s THEN %s ELSE {content_col} END
+                            {content_col} = CASE WHEN %s THEN %s ELSE {content_col} END,
+                            {origin_col} = CASE WHEN %s THEN 'source_excerpt' ELSE {origin_col} END
                         WHERE source_url = %s AND is_demo = FALSE AND original_language = %s
                           AND {summary_col} IS NOT DISTINCT FROM %s
                           AND {content_col} IS NOT DISTINCT FROM %s""",
                     (
                         item["summary_needs_repair"], item["new_summary"],
                         item["content_needs_repair"], item["new_content"],
+                        item["content_needs_repair"],
                         item["source_url"], item["lang"],
                         item["old_summary"], item["old_content"],
                     ),
@@ -6335,8 +6698,11 @@ def _repair_existing_articles_from_rss(
                     memory_row[f"summary_{item['lang']}"] = item["new_summary"]
                 if item["content_needs_repair"]:
                     memory_row[f"content_{item['lang']}"] = item["new_content"]
+                    memory_row[f"content_origin_{item['lang']}"] = "source_excerpt"
         cache_updates: list[dict[str, Any]] = []
         for item in repairs:
+            if _canonical_story_url(item["source_url"]) not in updated_keys:
+                continue
             lang = item["lang"]
             cache_row: dict[str, Any] = {
                 "source_url": item["source_url"],
@@ -6346,6 +6712,7 @@ def _repair_existing_articles_from_rss(
                 cache_row[f"summary_{lang}"] = item["new_summary"]
             if item["content_needs_repair"]:
                 cache_row[f"content_{lang}"] = item["new_content"]
+                cache_row[f"content_origin_{lang}"] = "source_excerpt"
             cache_updates.append(cache_row)
         # Preserve the warm archive snapshot after a small excerpt repair instead of
         # forcing all page requests through another database read and dedupe pass.
@@ -6370,7 +6737,7 @@ Strict editorial rules:
 - If the source is restricted to headline-and-link-only mode, do not summarize its body or invent supporting details. If the available excerpt is too thin for a useful brief, keep the item as a source link rather than padding a thin on-site page.
 - Always complete the original source_language first: write its headline, distinct executive summary and substantive details from the supplied excerpt. Never leave the source language incomplete merely to make the translation longer.
 - Translate into the other language only when the same facts can be carried over accurately. An incomplete secondary translation is better omitted than guessed or padded.
-- For a normal-mode source with enough evidence, write an original 2–3 paragraph DETAILS section. The public article gate measures this details section separately from the executive summary: after any repeated summary text is removed, the source-language details must contain at least 45 whitespace-separated words, 320 characters and 18 distinct words. Aim for 65–90 words so the report remains comfortably above the minimum. The content field must begin with new details, not by copying the executive summary; never count the summary toward the details minimum. Meet this floor only when the supplied headline and RSS excerpt genuinely support enough distinct facts. If they do not, leave the source-language details empty rather than padding, guessing or inventing; the system will not publish an incomplete internal article page.
+- For a normal-mode source with enough evidence, write an original 2–3 paragraph DETAILS section. The public article gate measures this details section separately from the executive summary: after any repeated summary text is removed, the source-language details must contain at least {MIN_EDITORIAL_BODY_WORDS} whitespace-separated words, {MIN_EDITORIAL_BODY_CHARS} characters and {max(30, MIN_EDITORIAL_BODY_WORDS // 2)} distinct words. Aim for 65–90 words when supported by the evidence. The content field must begin with new details, not by copying the executive summary; never count the summary toward the details minimum. Meet this floor only when the supplied headline and RSS excerpt genuinely support enough distinct facts. If they do not, leave the source-language details empty rather than padding, guessing or inventing; the system will not publish an incomplete internal article page. Evaluate each story independently: an insufficient excerpt for one story must not prevent a complete response for another.
 - Write concise Arabic and English headlines, ideally no more than 70 characters in Arabic and 90 in English. Keep the title as a headline, not a sentence-length summary.
 - The executive summary must be distinct from the title, specific to the story, and limited to 1–2 sentences. Never copy the headline into the summary or merely restate it with minor wording changes.
 - The details section must add distinct, source-supported facts beyond the headline and summary where the excerpt permits. If only one verifiable fact is available, make that limitation clear instead of artificially expanding the article. The original publisher URL must remain visible as the source.
@@ -6380,21 +6747,50 @@ Stories to edit: {json.dumps(payload, ensure_ascii=False)}'''
 
 def _gemini_quota_diagnostic(exc: Exception) -> str:
     """Extract only non-secret quota metadata from the SDK error response for operator logs."""
-    details = getattr(exc, "details", None)
-    if not isinstance(details, dict):
-        response_json = getattr(exc, "response_json", None)
-        details = response_json if isinstance(response_json, dict) else {}
-    root = details.get("error") if isinstance(details.get("error"), dict) else details
-    blocks = root.get("details") if isinstance(root, dict) else []
-    if not isinstance(blocks, list):
-        blocks = []
+    # generateContent uses .details; the Interactions API's RateLimitError uses
+    # .body (a parsed object in the current SDK, JSON text in older versions).
+    # Never fall back to str(exc), response.text or request headers: those can
+    # contain credentials, project identifiers and complete request URLs.
+    blocks: list[Any] = []
+    for attribute in ("details", "response_json", "body"):
+        payload = getattr(exc, attribute, None)
+        if isinstance(payload, str):
+            if len(payload) > 65536:
+                continue
+            try:
+                payload = json.loads(payload)
+            except (ValueError, TypeError):
+                continue
+        if isinstance(payload, list) and len(payload) == 1 and isinstance(payload[0], dict) and "error" in payload[0]:
+            payload = payload[0]
+        if isinstance(payload, dict):
+            root = payload.get("error") if isinstance(payload.get("error"), dict) else payload
+            candidate_blocks = root.get("details")
+        elif isinstance(payload, list):
+            candidate_blocks = payload
+        else:
+            continue
+        if isinstance(candidate_blocks, list):
+            blocks.extend(candidate_blocks[:10])
+    fields: list[str] = []
+    retry_seconds: float | None = None
+    zero_free_tier = False
     for block in blocks:
-        if not isinstance(block, dict) or "QuotaFailure" not in str(block.get("@type") or ""):
+        if not isinstance(block, dict):
+            continue
+        block_type = str(block.get("@type") or "")
+        if "RetryInfo" in block_type:
+            retry_delay = block.get("retryDelay")
+            if isinstance(retry_delay, str) and re.fullmatch(r"\d+(?:\.\d+)?s", retry_delay):
+                delay = float(retry_delay[:-1])
+                if 0 <= delay <= 86400:
+                    retry_seconds = delay
+            continue
+        if "QuotaFailure" not in block_type:
             continue
         violations = block.get("violations") or []
         if not isinstance(violations, list):
             continue
-        fields = []
         for violation in violations[:3]:
             if not isinstance(violation, dict):
                 continue
@@ -6413,13 +6809,26 @@ def _gemini_quota_diagnostic(exc: Exception) -> str:
             for name, value in values.items():
                 if value is None:
                     continue
+                if isinstance(value, (dict, list, bool)):
+                    continue
                 cleaned = re.sub(r"[^A-Za-z0-9_.:/=-]", "_", str(value))[:120]
+                if "AIza" in cleaned or "projects/" in cleaned:
+                    continue
                 safe.append(f"{name}={cleaned}")
             if safe:
                 fields.append(",".join(safe))
-        if fields:
-            return "quota_violation[" + ";".join(fields) + "]"
-    return "quota_details=unavailable"
+            quota_id = str(violation.get("quotaId") or "").casefold()
+            limit = violation.get("quotaValue")
+            if ("freetier" in quota_id or "free_tier" in quota_id) and str(limit).strip() in {"0", "0.0"}:
+                zero_free_tier = True
+        if len(fields) >= 3:
+            fields = fields[:3]
+    diagnostic = "quota_violation[" + ";".join(fields) + "]" if fields else "quota_details=unavailable"
+    if zero_free_tier:
+        diagnostic += ";capacity=zero_free_tier"
+    if retry_seconds is not None:
+        diagnostic += f";retry_after_seconds={retry_seconds:g}"
+    return diagnostic
 
 
 def _is_gemini_rate_limit_error(exc: Exception) -> bool:
@@ -7105,6 +7514,7 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                         )
                         continue
                     api_calls_used += 1
+                    client = None
                     try:
                         # SDK retries are disabled so the per-refresh API-call budget is real.
                         client = genai.Client(
@@ -7175,7 +7585,28 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                                 ),
                                 json.dumps(validation_diagnostics, ensure_ascii=False)[:1800],
                             )
-                            raise _InvalidEditorialResponse("Gemini response omitted or emptied one or more stories")
+                            # A short/unsupported archive repair must not discard a
+                            # complete new report returned in the same request. Keep
+                            # the good items; the per-item validation below excludes
+                            # incomplete items without weakening their quality gate.
+                            valid_items = []
+                            for candidate_story in candidate_stories:
+                                try:
+                                    candidate_index = int(candidate_story.get("index"))
+                                except (TypeError, ValueError, AttributeError):
+                                    continue
+                                if batch_start <= candidate_index < batch_end and _editorial_batch_response_complete(
+                                    [candidate_story], candidate_index, candidate_index + 1,
+                                    raw_articles=raw_articles,
+                                ):
+                                    valid_items.append(candidate_story)
+                            if not valid_items:
+                                raise _InvalidEditorialResponse("Gemini response contained no complete source-language stories")
+                            logger.info(
+                                "Gemini partial batch retained: model=%s valid=%d requested=%d; incomplete items remain unpublished",
+                                active_model, len(valid_items), batch_end - batch_start,
+                            )
+                            candidate_stories = valid_items
                         stories = candidate_stories
                         preferred_api_key = api_key
                         last_model_error = None
@@ -7236,6 +7667,13 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                                 active_model,
                             )
                             break
+                    finally:
+                        close_client = getattr(client, "close", None)
+                        if callable(close_client):
+                            try:
+                                close_client()
+                            except Exception:
+                                logger.debug("Gemini client cleanup failed", exc_info=True)
 
                 if stories is not None or auth_failed_all_credentials:
                     break
@@ -7283,6 +7721,10 @@ def _translate_batch(raw_articles: list[dict[str, Any]]) -> dict[int, dict[str, 
                         f"content_{secondary_language}",
                     ):
                         fields[key] = ""
+                for language in ("ar", "en"):
+                    fields[f"content_origin_{language}"] = (
+                        "ai_assisted" if fields.get(f"content_{language}") else "unknown"
+                    )
                 result[index] = fields
         except Exception as exc:
             rate_limited = _is_gemini_rate_limit_error(exc)
@@ -7623,7 +8065,11 @@ def _load_persisted_news_queue() -> dict[str, Any] | None:
             decoded for decoded in (_deserialise_news_queue_item(item) for item in value.get("items", []))
             if decoded is not None
         ]
-        return {"discovered_at": str(value.get("discovered_at") or ""), "items": items}
+        return {
+            "discovered_at": str(value.get("discovered_at") or ""), "items": items,
+            "last_admitted_language": str(value.get("last_admitted_language") or ""),
+            "last_published_language": str(value.get("last_published_language") or ""),
+        }
     except Exception as exc:
         logger.warning("Could not load persistent RSS queue (%s)", type(exc).__name__)
         return None
@@ -7641,6 +8087,8 @@ def _save_persisted_news_queue(state: dict[str, Any]) -> bool:
     payload = {
         "discovered_at": str(state.get("discovered_at") or ""),
         "items": [_serialise_news_queue_item(item) for item in state.get("items", [])],
+        "last_admitted_language": str(state.get("last_admitted_language") or ""),
+        "last_published_language": str(state.get("last_published_language") or ""),
     }
     try:
         with conn.cursor() as cur:
@@ -7683,17 +8131,93 @@ def _clean_pending_news_queue(
         key = _canonical_story_url(item.get("source_url"))
         if not key or key in seen:
             continue
-        if not _rss_candidate_is_queueable(item):
+        language = str(item.get("original_language") or "")
+        category = str(item.get("category") or "")
+        domain = str(item.get("source_domain") or "")
+        try:
+            parsed_url = urlparse(str(item.get("source_url") or ""))
+            source_host = parsed_url.hostname or ""
+            safe_source = parsed_url.scheme in {"http", "https"} and (
+                _domain_matches(source_host, domain) or _domain_matches(source_host, "news.google.com")
+            )
+        except ValueError:
+            safe_source = False
+        if (
+            not _rss_candidate_is_queueable(item)
+            or not _rss_publication_is_fresh(item.get("published_at"))
+            or not _source_domain_for_category(category, language, domain)
+            or not _control_enabled(f"news:{category}:{language}:{domain}", True)
+            or not safe_source
+        ):
             unpublishable += 1
             continue
         seen.add(key)
         cleaned.append(item)
     if unpublishable:
         logger.info(
-            "Removed thin or headline-only items from persisted RSS queue: count=%d",
+            "Removed stale, disabled, disallowed or thin items from persisted RSS queue: count=%d",
             unpublishable,
         )
     return cleaned
+
+
+def _rank_news_queue_candidates(
+    candidates: list[dict[str, Any]],
+    pending: list[dict[str, Any]],
+    *,
+    last_admitted_language: str = "",
+) -> list[dict[str, Any]]:
+    """Balance language/category lanes before applying the small admission budget."""
+    lanes: dict[str, list[dict[str, Any]]] = {"ar": [], "en": []}
+    for candidate in sorted(candidates, key=_rss_candidate_sort_key, reverse=True):
+        language = str(candidate.get("original_language") or "")
+        if language in lanes:
+            lanes[language].append(candidate)
+    language_counts = {language: 0 for language in lanes}
+    category_counts: dict[tuple[str, str], int] = {}
+    for candidate in pending:
+        language = str(candidate.get("original_language") or "")
+        if language in language_counts:
+            language_counts[language] += 1
+            lane = (language, str(candidate.get("category") or "world"))
+            category_counts[lane] = category_counts.get(lane, 0) + 1
+    preferred = "en" if last_admitted_language == "ar" else "ar"
+    ranked: list[dict[str, Any]] = []
+    while any(lanes.values()):
+        available = [language for language, items in lanes.items() if items]
+        language = min(available, key=lambda item: (language_counts[item], item != preferred))
+        # The list is newest-first, so ties between equally represented categories
+        # retain recency. A prolific publisher cannot consume every category slot.
+        index = min(
+            range(len(lanes[language])),
+            key=lambda i: category_counts.get((language, str(lanes[language][i].get("category") or "world")), 0),
+        )
+        candidate = lanes[language].pop(index)
+        ranked.append(candidate)
+        language_counts[language] += 1
+        category_key = (language, str(candidate.get("category") or "world"))
+        category_counts[category_key] = category_counts.get(category_key, 0) + 1
+        preferred = "en" if language == "ar" else "ar"
+    return ranked
+
+
+def _db_existing_source_keys(source_urls: list[str]) -> set[str]:
+    """Deduplicate against the permanent archive, including hidden/older records."""
+    urls = list(dict.fromkeys(url for url in source_urls if url))[:256]
+    if not urls or not _ensure_schema():
+        return set()
+    conn = _connect_db()
+    if conn is None:
+        return set()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT source_url FROM world_pulse_articles WHERE source_url = ANY(%s)", (urls,))
+            return {_canonical_story_url(row[0]) for row in cur.fetchall() if row and row[0]}
+    except Exception as exc:
+        logger.warning("Persistent source deduplication unavailable (%s)", type(exc).__name__)
+        return set()
+    finally:
+        _release_db_connection(conn)
 
 
 SOURCE_LINK_REPAIR_BATCH_SIZE = max(0, min(24, int(os.getenv("SOURCE_LINK_REPAIR_BATCH_SIZE", "12"))))
@@ -7940,9 +8464,15 @@ def _select_news_publication_batch(
             or stored_key in seen_keys
             or _is_headline_only_domain(source_domain)
             or _publisher_requires_license(source_name, (source_url,))
+            or _has_useful_article_details(stored)
+            or not stored.get("source_excerpt")
+            or not stored.get("source_excerpt_captured_at")
         ):
             continue
-        raw_articles.append(_raw_from_stored_article(stored))
+        raw = _raw_from_stored_article(stored)
+        if not _rss_candidate_is_queueable(raw):
+            continue
+        raw_articles.append(raw)
         seen_keys.add(stored_key)
         break
 
@@ -7989,11 +8519,24 @@ def _refresh_news_job() -> None:
 
         rss_candidates: list[dict[str, Any]] = []
         queue_items: list[dict[str, Any]] = list(queue_state.get("items") or [])
+        pending_existing_keys = _db_existing_source_keys([
+            str(item.get("source_url") or "") for item in queue_items
+        ])
+        # Free expired/disabled slots before calculating the discovery budget.
+        original_queue_count = len(queue_items)
+        queue_items = _clean_pending_news_queue(queue_items, pending_existing_keys)
+        queue_state["items"] = queue_items
+        if len(queue_items) != original_queue_count and not _save_persisted_news_queue(queue_state):
+            _LAST_REFRESH_AT = datetime.now(timezone.utc)
+            _LAST_REFRESH_STATE = "error"
+            _LAST_REFRESH_ERROR = "Could not persist validated news queue; retrying without changing the archive."
+            return
         discovery_due = _news_queue_discovery_due(queue_state)
         if discovery_due:
             # Discovery runs every fifteen minutes, independently of the five-minute publishing
             # tick. The queue lives in Supabase, so ordinary page visits never fan out to RSS feeds.
             rss_candidates = _collect_rss_articles()
+            _capture_rss_source_evidence(rss_candidates)
             repaired_excerpts = _repair_existing_articles_from_rss(
                 rss_candidates, database_rows, limit=min(1, MAX_ARTICLES_PER_REFRESH)
             ) if database_rows else 0
@@ -8003,6 +8546,9 @@ def _refresh_news_job() -> None:
             known_urls = {str(row.get("source_url", "")) for row in database_rows if row.get("source_url")}
             known_urls.update(str(row.get("source_url", "")) for row in _MEMORY_ARTICLES.values() if row.get("source_url"))
             known_keys = {_canonical_story_url(url) for url in known_urls if url}
+            known_keys.update(_db_existing_source_keys([
+                str(candidate.get("source_url") or "") for candidate in rss_candidates
+            ]))
             queued_keys = {
                 _canonical_story_url(item.get("source_url"))
                 for item in queue_items if item.get("source_url")
@@ -8011,7 +8557,18 @@ def _refresh_news_job() -> None:
             unpublishable_candidates_rejected = 0
             available_slots = max(0, MAX_PENDING_NEWS_CANDIDATES - len(queue_items))
             addition_limit = min(MAX_QUEUE_ADDITIONS_PER_DISCOVERY, available_slots)
-            ranked_rss_candidates = sorted(rss_candidates, key=_rss_candidate_sort_key, reverse=True)
+            # Filter text eligibility before resolving any Google redirect. A normal
+            # Google RSS headline has no usable excerpt; resolving dozens of those
+            # used to add minutes of serial network waits without yielding a story.
+            eligible_rss_candidates = [candidate for candidate in rss_candidates if _rss_candidate_is_queueable(candidate)]
+            unpublishable_candidates_rejected = len(rss_candidates) - len(eligible_rss_candidates)
+            ranked_rss_candidates = _rank_news_queue_candidates(
+                [candidate for candidate in eligible_rss_candidates
+                 if _canonical_story_url(candidate.get("source_url")) not in known_keys | queued_keys],
+                queue_items,
+                last_admitted_language=str(queue_state.get("last_admitted_language") or ""),
+            )
+            source_link_lookups = 0
             for candidate in ranked_rss_candidates:
                 if len(additions) >= addition_limit:
                     break
@@ -8019,12 +8576,18 @@ def _refresh_news_job() -> None:
                 if not candidate_key or candidate_key in known_keys or candidate_key in queued_keys:
                     continue
                 candidate = dict(candidate)
-                resolved_url = _resolve_google_news_article_url(
-                    str(candidate.get("source_url") or ""),
-                    str(candidate.get("source_domain") or ""),
-                    str(candidate.get("category") or "world"),
-                    str(candidate.get("original_language") or "en"),
-                )
+                candidate_url = str(candidate.get("source_url") or "")
+                is_google_redirect = _domain_matches(urlparse(candidate_url).hostname or "", "news.google.com")
+                resolved_url = ""
+                if not is_google_redirect or source_link_lookups < max(6, addition_limit * 2):
+                    if is_google_redirect:
+                        source_link_lookups += 1
+                    resolved_url = _resolve_google_news_article_url(
+                        candidate_url,
+                        str(candidate.get("source_domain") or ""),
+                        str(candidate.get("category") or "world"),
+                        str(candidate.get("original_language") or "en"),
+                    )
                 if resolved_url:
                     candidate["source_url"] = resolved_url
                     candidate["source_domain"] = _source_domain_for_category(
@@ -8047,6 +8610,8 @@ def _refresh_news_job() -> None:
             # Keep the queue FIFO. Never trim or reorder pending metadata: archived articles
             # are never deleted, and a temporarily overloaded queue must not starve old items.
             queue_items.extend(additions)
+            if additions:
+                queue_state["last_admitted_language"] = str(additions[-1].get("original_language") or "")
             queue_state["discovered_at"] = datetime.now(timezone.utc).isoformat()
             queue_state["items"] = queue_items
             if not _save_persisted_news_queue(queue_state):
@@ -8087,13 +8652,15 @@ def _refresh_news_job() -> None:
         latest_published_row = max(
             database_rows,
             key=lambda row: (
-                _queue_datetime(row.get("published_at"))
-                or _queue_datetime(row.get("fetched_at"))
+                _queue_datetime(row.get("fetched_at"))
+                or _queue_datetime(row.get("published_at"))
                 or datetime.min.replace(tzinfo=timezone.utc)
             ),
             default={},
         )
-        last_published_language = str(latest_published_row.get("original_language") or "").casefold()
+        last_published_language = str(
+            queue_state.get("last_published_language") or latest_published_row.get("original_language") or ""
+        ).casefold()
         raw_articles, selected_queue_keys = _select_news_publication_batch(
             queue_items, last_published_language=last_published_language
         )
@@ -8124,6 +8691,10 @@ def _refresh_news_job() -> None:
             for i, value in translated_subset.items()
             if 0 <= i < len(translatable_indices)
         }
+        _defer_editorial_retries([
+            raw for index, raw in enumerate(raw_articles)
+            if index not in translations and raw.get("_database_backfill")
+        ])
         raw_to_publish: list[tuple[int, dict[str, Any]]] = []
         for index, raw in enumerate(raw_articles):
             enriched = translations.get(index)
@@ -8194,6 +8765,8 @@ def _refresh_news_job() -> None:
             article_data = _base_article(raw)
             if index in translations:
                 article_data.update(translations[index])
+            else:
+                article_data["editorial_retry_after"] = datetime.now(timezone.utc) + timedelta(minutes=30)
             article_data["read_minutes"] = _reading_minutes(article_data)
             ready.append(article_data)
 
@@ -8210,6 +8783,12 @@ def _refresh_news_job() -> None:
             return
         _remember_articles(ready)
         if selected_queue_keys:
+            published_new = [
+                row for row in ready
+                if _canonical_story_url(row.get("source_url")) in selected_queue_keys
+            ]
+            if published_new:
+                queue_state["last_published_language"] = str(published_new[-1].get("original_language") or "")
             queue_state["items"] = [
                 item for item in queue_items
                 if _canonical_story_url(item.get("source_url")) not in selected_queue_keys
@@ -8492,8 +9071,13 @@ def _summary_repeats_title(title: Any, summary: Any) -> bool:
         return False
     if title_key == summary_key:
         return True
-    if min(len(title_key), len(summary_key)) >= 24 and difflib.SequenceMatcher(None, title_key, summary_key).ratio() >= 0.86:
-        return True
+    shortest = min(len(title_key), len(summary_key))
+    if shortest >= 24:
+        # Even a perfect overlap cannot pass the threshold when lengths differ
+        # this much. Avoid the quadratic matcher for ordinary longer summaries.
+        maximum_ratio = 2 * shortest / (len(title_key) + len(summary_key))
+        if maximum_ratio >= 0.86 and difflib.SequenceMatcher(None, title_key, summary_key).ratio() >= 0.86:
+            return True
     return bool(
         len(title_key) >= 28 and summary_key.startswith(title_key)
         and len(summary_key) <= len(title_key) * 1.55
@@ -8627,24 +9211,16 @@ def _normalise_story(row: dict[str, Any], lang: str) -> dict[str, Any]:
         "illustrative category image" in image_credit_text
         or "صورة توضيحية للقسم" in image_credit_text
     )
-    # Do not label a partial/error fallback as a complete AI-assisted article.
-    # The public editorial badge is earned only when both language bodies are substantive
-    # and their writing systems match the claimed language.
-    ai_body_ar = str(story.get("content_ar") or "").strip()
-    ai_body_en = str(story.get("content_en") or "").strip()
-    story["ai_enriched"] = bool(
-        len(str(story.get("title_ar") or "").strip()) > 0
-        and len(str(story.get("title_en") or "").strip()) > 0
-        and _editorial_body_is_substantive(
-            _normalise_summary_body(story.get("summary_ar", ""), ai_body_ar), "ar"
-        )
-        and _editorial_body_is_substantive(
-            _normalise_summary_body(story.get("summary_en", ""), ai_body_en), "en"
-        )
-        and not story["headline_only"]
-    )
+    # Authorship cannot be inferred from language completeness or article length.
+    # These values are set only by the actual RSS, AI and admin write paths; legacy
+    # records stay unknown instead of being falsely described as publisher excerpts.
+    origin = str(story.get(f"content_origin_{display_lang}") or "unknown")
+    if origin not in {"ai_assisted", "source_excerpt", "admin_edited"}:
+        origin = "unknown"
+    story["content_origin"] = origin if raw_content.strip() and not story["headline_only"] else "unknown"
+    story["ai_enriched"] = story["content_origin"] == "ai_assisted"
     story["details_from_source_excerpt"] = bool(
-        not story["headline_only"] and not story["ai_enriched"] and raw_content.strip()
+        story["content_origin"] == "source_excerpt"
     )
     story["category_label"] = CATEGORY_NAMES.get(story.get("category", "world"), CATEGORY_NAMES["world"])[lang]
     story["published_label"] = _format_date(story.get("published_at"), lang)
@@ -9093,6 +9669,96 @@ def _adsense_settings() -> dict[str, Any]:
     }
 
 
+def _analytics_settings() -> dict[str, Any]:
+    """The installed analytics property remains available only after visitor opt-in."""
+    measurement_id = (os.getenv("GA_MEASUREMENT_ID") or "G-8Y07BZZ16N").strip()
+    enabled = (os.getenv("ANALYTICS_ENABLED") or "true").strip().casefold() in {"1", "true", "yes", "on"}
+    return {
+        "enabled": bool(enabled and re.fullmatch(r"G-[A-Z0-9]{6,20}", measurement_id)),
+        "measurement_id": measurement_id if re.fullmatch(r"G-[A-Z0-9]{6,20}", measurement_id) else "",
+    }
+
+
+def _editorial_review_story(row: dict[str, Any], lang: str) -> dict[str, Any]:
+    """Build exactly the public presentation that a reviewer is being asked to read."""
+    row = dict(row)
+    row["category"] = _display_category(row, lang)
+    return _normalise_story(row, lang)
+
+
+def _editorial_review_quality_reason(story: dict[str, Any], lang: str) -> str:
+    if (story.get("is_hidden") or story.get("is_demo") or story.get("headline_only")
+            or story.get("source_only")):
+        return "not_public"
+    if lang not in {"ar", "en"} or story.get("display_language") != lang or story.get("translation_fallback"):
+        return "wrong_language"
+    if not str(story.get("source_url") or "").startswith("https://") or not story.get("source_name"):
+        return "source_missing"
+    if (not _editorial_body_is_substantive(story.get("content"), lang)
+            or not _text_matches_language(story.get("title", ""), lang)
+            or not _text_matches_language(story.get("summary", ""), lang)
+            or _summary_repeats_title(story.get("title"), story.get("summary"))):
+        return "not_substantive"
+    return ""
+
+
+def _db_fetch_editorial_review(slug: str, lang: str) -> dict[str, Any] | None:
+    """Fetch the latest explicit decision; any unavailable/missing record fails closed."""
+    if lang not in {"ar", "en"} or not slug:
+        return None
+    if not _ensure_schema():
+        return {"status": "unavailable"}
+    conn = _connect_db()
+    if conn is None:
+        return {"status": "unavailable"}
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""
+                SELECT article_slug, language, status, content_fingerprint, reviewer_name,
+                       value_note, evidence_urls, reviewed_at
+                FROM world_pulse_editorial_reviews
+                WHERE article_slug = %s AND language = %s
+                ORDER BY reviewed_at DESC, id DESC LIMIT 1
+            """, (slug, lang))
+            row = cur.fetchone()
+            return dict(row) if row else None
+    except Exception as exc:
+        logger.warning("Editorial review lookup unavailable (%s)", type(exc).__name__)
+        return {"status": "unavailable"}
+    finally:
+        _release_db_connection(conn)
+
+
+def _editorial_review_state(story: dict[str, Any], lang: str, review: dict[str, Any] | None) -> str:
+    reason = _editorial_review_quality_reason(story, lang)
+    if reason:
+        return reason
+    if not review:
+        return "unreviewed"
+    if review.get("status") == "unavailable":
+        return "database_unavailable"
+    if review.get("status") == "revoked":
+        return "revoked"
+    return "approved" if _editorial_review_matches(story, lang, review) else "changed"
+
+
+def _article_advertising_state(story: dict[str, Any], lang: str) -> dict[str, Any]:
+    """Only reviewed, useful article versions may request ads after account/CMP setup.
+
+    Normal browsing performs no extra database work while advertising is disabled.
+    Reviews are deliberately not cached: revocation takes effect on the next request.
+    """
+    if not _adsense_settings()["enabled"]:
+        return {"enabled": False, "reason": "account_setup", "review": None}
+    reason = _editorial_review_quality_reason(story, lang)
+    if reason:
+        return {"enabled": False, "reason": reason, "review": None}
+    review = _db_fetch_editorial_review(str(story.get("slug") or ""), lang)
+    reason = _editorial_review_state(story, lang, review)
+    return {"enabled": reason == "approved", "reason": reason,
+            "review": review if reason == "approved" else None}
+
+
 @app.context_processor
 def inject_shared_template_data() -> dict[str, Any]:
     lang = current_language()
@@ -9113,11 +9779,14 @@ def inject_shared_template_data() -> dict[str, Any]:
         "news_refresh_interval": NEWS_REFRESH_MINUTES,
         "contact_email": CONTACT_EMAIL,
         "contact_smtp_enabled": bool(os.getenv("SMTP_HOST") and os.getenv("SMTP_USERNAME") and os.getenv("SMTP_PASSWORD")),
-        "adsense_enabled": _adsense_settings()["enabled"],
+        # An account flag alone must never monetize home/search/legal/error screens.
+        # The article route can override this only after checking a current human review.
+        "adsense_enabled": False,
         "adsense_publisher_id": _adsense_settings()["publisher_id"],
         # Google supports this meta tag as a site-verification method. Keep it available
         # whenever a valid publisher ID is configured, even when ad serving is gated on consent readiness.
         "adsense_account_id": _adsense_publisher_id(),
+        "analytics": _analytics_settings(),
         "now_year": datetime.now(TIMEZONE).year,
     }
 
@@ -9389,6 +10058,7 @@ def article(slug: str):
             and (not selected_url_key or _canonical_story_url(story.get("source_url")) != selected_url_key)
             and not story.get("source_only")
         ][:3 - len(related)])
+    advertising = _article_advertising_state(selected, lang)
     return render_template(
         "index.html",
         page="article",
@@ -9398,6 +10068,9 @@ def article(slug: str):
         breaking_story=None,
         related_stories=related,
         article=selected,
+        adsense_enabled=advertising["enabled"],
+        editorial_review=advertising["review"],
+        editorial_review_date=_format_date((advertising["review"] or {}).get("reviewed_at"), lang),
     )
 
 @app.get("/api/news-status")
@@ -9434,7 +10107,7 @@ def news_status():
         "gemini_sdk_loaded": genai is not None and types is not None,
         "gemini_model": GEMINI_MODEL,
         "gemini_image_model": GEMINI_IMAGE_MODEL,
-        "gemini_image_generation_configured": bool(GEMINI_IMAGE_GENERATION_ENABLED and GEMINI_API_KEY and genai is not None),
+        "gemini_image_generation_configured": bool(GEMINI_IMAGE_GENERATION_ENABLED and (GEMINI_IMAGE_API_KEYS or GEMINI_API_KEY) and genai is not None),
         "editorial_quality_policy": {
             "minimum_native_body_characters": MIN_EDITORIAL_BODY_CHARS,
             "minimum_native_body_words": MIN_EDITORIAL_BODY_WORDS,
@@ -9542,6 +10215,7 @@ STATIC_PAGES = {
             ("اختيار المصادر واللغة", "نعتمد قائمة مصادر محددة بحسب القسم واللغة الأصلية. نحافظ على لغة المصدر في كل واجهة، ونستبعد المواد التي لا يمكن إسنادها إلى ناشر واضح أو لا تتوافق مع القسم المحدد. تبقى المواد ذات العنوان فقط أو التي لا تسمح حقوقها بإعادة الصياغة روابط خارجية ولا تتحول إلى مقالات داخلية."),
             ("معيار نشر المقال الداخلي", "لا ننشر صفحة مقال داخلية لمجرد توفر عنوان أو مقتطف قصير. يجب أن يحتوي نص المصدر على معلومات كافية لإعداد ملخص مستقل وتفاصيل إضافية واضحة بلغة المصدر، وألا تكون التفاصيل مجرد إعادة للعنوان أو الملخص. المواد الأقصر تبقى في الأرشيف ولا تُعرض كأنها تقارير مكتملة."),
             ("المساعدة الآلية والشفافية", "تُستخدم أدوات الذكاء الاصطناعي للمساعدة في صياغة الموجزات والترجمة والتنظيم اعتمادًا على المعلومات الواردة في المصدر. لا نضيف أسماء أو أرقامًا أو تواريخ أو تصريحات غير موجودة في المادة المتاحة. بعض خطوات الجمع والتحرير آلية، ولا ندّعي أن كل مادة خضعت لمراجعة بشرية مستقلة قبل النشر؛ لذلك نوضح المصدر وننصح بالرجوع إليه للتحقق من التفاصيل والتحديثات."),
+            ("المراجعة البشرية والإعلانات", "المحتوى الآلي لا يُعتمد للإعلانات بمجرد نجاح التلخيص أو الترجمة. يتطلب اعتماد المقال إجراءً صريحًا من إدارة الموقع بعد قراءة النسخة والتحقق من الوقائع والحقوق ووجود قيمة تحريرية في النص. يُحفظ اسم المراجع ووقت القرار والمصادر التي راجعها. الاعتماد يخص اللغة والنسخة المحددتين، ويتطلب تغير النص أو المصدر أو الصورة مراجعة جديدة. وجود هذا الاعتماد الداخلي ليس ضمانًا لقبول Google."),
             ("الصور وحقوق الاستخدام", "نفضّل الصور التي تجتاز فحص الصلة بالخبر وشروط الترخيص مع إظهار بيانات الإسناد المتاحة. قد نستخدم رسماً توضيحياً محلياً أو مولّداً بالذكاء الاصطناعي عند غياب صورة مناسبة، ويُعرّف بوضوح على أنه توضيحي وليس صورة توثّق الحدث."),
             ("التصحيح والإبلاغ", "إذا لاحظت خطأً في العنوان أو الملخص أو اللغة أو التصنيف أو إسناد الصورة، أرسل رابط المادة وشرح المشكلة عبر صفحة التواصل. نراجع البلاغ ونصحح أو نخفي المادة عند التحقق من وجود خلل.")
         ],
@@ -9550,6 +10224,7 @@ STATIC_PAGES = {
             ("Sources and language", "We use a curated source list by section and native language. Each interface keeps the source language, and items without a verifiable publisher or a suitable section are excluded. Headline-only items and sources whose terms do not permit adaptation remain source links rather than internal full-article pages."),
             ("Standard for an internal article", "A headline or short feed excerpt alone is not enough for an internal article page. The source material must support a distinct executive summary and meaningful additional detail in its native language. Details must not simply repeat the headline or summary. Shorter items remain in the archive but are not presented as complete articles."),
             ("Automation and transparency", "AI tools assist with briefing, translation and organization using information supplied by the source. We do not add names, numbers, dates or quotations that are absent from the available material. Some collection and editorial steps are automated; we do not claim that every item receives independent human review before publication. We identify the source and encourage readers to consult it for verification and updates."),
+            ("Human review and advertising", "Automated summaries and translations do not automatically qualify for advertising. An administrator must explicitly review the article version, verify its facts and rights, and confirm useful editorial value in the published text. The reviewer name, decision time and checked sources are recorded internally. Approval covers one language and one version; changes to the text, source or image require a new review. This internal approval does not guarantee acceptance by Google."),
             ("Images and reuse rights", "We prefer images that pass story-relevance and licence checks and retain available attribution. When no suitable photo is available, we may use a local or AI-generated editorial illustration. It is clearly labelled as illustrative and is not presented as a documentary image of the event."),
             ("Corrections and reports", "To report an error in a headline, summary, language, category or image attribution, send the page link and an explanation through the contact page. We review reports and correct or hide an item when a problem is verified.")
         ],
@@ -9558,11 +10233,13 @@ STATIC_PAGES = {
         "title_ar": "من نحن", "title_en": "About Us",
         "sections_ar": [
             ("رسالتنا", "نبض نيوز منصة مستقلة لعرض الأخبار والملخصات بلغتين، العربية والإنجليزية، مع إبقاء رابط الناشر الأصلي ظاهرًا للقارئ."),
+            ("الجهة الناشرة", "تتولى إدارة نبض نيوز تشغيل هذه المنصة وإعداد موجزاتها. أسماء المصادر الظاهرة تخص أصحاب التقارير الأصلية، ولا تعني أنهم شركاء للموقع أو أعضاء في فريقه. وسيلة التواصل المنشورة متاحة للاستفسارات والتصحيحات وبلاغات الحقوق."),
             ("كيف نعمل", "نجمع عناوين وروابط من مصادر منشورة، ثم قد نستخدم أدوات آلية للمساعدة في التلخيص والترجمة والتنظيم. الملخص ليس بديلًا عن التقرير الأصلي، ولا ندّعي أننا الناشر الأصلي للأخبار المرتبطة."),
             ("التصحيحات والتواصل", "إذا لاحظت خطأً أو مشكلة في مصدر أو صورة أو ترجمة، أرسل التفاصيل عبر صفحة التواصل. نراجع الطلب ونتخذ الإجراء المناسب عند التحقق منه."),
         ],
         "sections_en": [
             ("Our mission", "Nabd News is a bilingual news discovery and briefing platform for Arabic and English readers, with links to the original publisher kept visible."),
+            ("Publisher responsibility", "Nabd News administration operates this platform and prepares its briefs. Named sources are the publishers of the underlying reports; their names do not imply a partnership with this site or membership of its staff. The published contact channel accepts enquiries, corrections and rights reports."),
             ("How we work", "We collect headlines and links from published sources and may use automated tools to assist with summarizing, translation and organization. A brief is not a substitute for the original reporting, and linked stories are not represented as original Nabd News reporting."),
             ("Corrections and contact", "Please use the contact page to report an error, source issue, image concern or translation problem. We review reports and take appropriate action when a concern is verified."),
         ],
@@ -9572,19 +10249,21 @@ STATIC_PAGES = {
         "sections_ar": [
             ("البيانات التي قد نعالجها", "قد يعالج الموقع لغة العرض وإعدادات الجلسة واستعلامات البحث ورسائل نموذج التواصل. وقد تسجل الاستضافة معلومات تقنية مثل عنوان IP ونوع المتصفح ووقت الطلب لأغراض الأمان وتشخيص الأعطال."),
             ("ملفات تعريف الارتباط والتخزين المحلي", "تُستخدم ملفات الجلسة اللازمة لتشغيل خصائص الموقع وحدود الاستخدام، ويُحفظ تفضيل المظهر في متصفح الزائر. قد تستخدم الخدمات الخارجية تقنيات مماثلة وفقًا لوظائفها وسياساتها."),
-            ("تحليلات الزيارات", "يستخدم الموقع Google Analytics 4 بالمعرّف G-8Y07BZZ16N لفهم عدد الزيارات والصفحات التي تُفتح وكيف يصل الزوار إلى الموقع، بهدف تحسين الأداء وتجربة الاستخدام. قد تعالج Google بيانات تقنية مثل معلومات المتصفح والجهاز وعنوان IP أو معرّفات ملفات تعريف الارتباط وفقًا لإعدادات الخدمة وسياسة الخصوصية الخاصة بها. يمكن إدارة ملفات تعريف الارتباط من إعدادات المتصفح. حيثما يقتضي القانون موافقة مسبقة على تقنيات القياس، يجب تطبيق آلية الموافقة المناسبة."),
+            ("تحليلات الزيارات واختيارك", "لا يُحمّل الموقع Google Analytics 4 إلا بعد موافقتك الصريحة من تفضيلات الخصوصية. عند الموافقة، قد تعالج Google بيانات الزيارة والصفحات والجهاز والمتصفح وعناوين IP ومعرّفات ملفات تعريف الارتباط لفهم الاستخدام. لا نفعّل إشارات Google أو تخصيص الإعلانات عبر إعدادات التحليلات. يُحفظ اختيارك في المتصفح لمدة تصل إلى 180 يومًا، ويمكن رفض القياس أو سحب الموافقة من رابط تفضيلات الخصوصية أسفل كل صفحة. عند السحب يوقف الموقع التحليلات ويحذف ملفات قياس Google المتاحة على نطاق الموقع ويعيد تحميل الصفحة."),
             ("الذكاء الاصطناعي والخدمات الخارجية", "قد تُرسل عناوين الأخبار ومقتطفات محدودة إلى Google Gemini لإعداد ملخصات تحريرية وترجمات. تُستخدم خدمات خارجية أيضًا لاكتشاف الأخبار والبحث عن الصور عند تفعيلها. لا تتوفر ميزة سؤال وجواب بالذكاء الاصطناعي داخل صفحة الخبر."),
             ("الإعلانات وبيانات الاستخدام", "عند تفعيل Google AdSense أو مزودي إعلانات آخرين، قد تستخدم Google وشركات خارجية ملفات تعريف الارتباط وإشارات الويب (web beacons) وعناوين IP ومعرّفات مشابهة لتقديم الإعلانات وقياسها ومكافحة الاحتيال، وقد تُستخدم للتخصيص حيث يسمح القانون. قد يضع مزودو الإعلانات الخارجيون ملفات تعريف ارتباط على متصفح الزائر ويقرؤونها أو يستخدمون تقنيات مشابهة. قبل عرض الإعلانات في المناطق التي تتطلب موافقة، يجب تفعيل آلية موافقة ملائمة. يمكن للزائر إدارة إعدادات الإعلانات عبر أدوات Google الرسمية."),
             ("التخزين والاحتفاظ", "قد تُحفظ المقالات وروابط المصادر وبيانات إسناد الصور في قاعدة بيانات الموقع. لا ترسل كلمات مرور أو معلومات سرية عبر نموذج التواصل."),
+            ("خدمات العرض والموافقة", "قد يتصل متصفحك بمزودي الخطوط والصور الخارجية عند عرض الصفحة، وقد يتلقون عنوان IP ومعلومات الطلب. اختيار التحليلات لا يمثل موافقة على الإعلانات. تُدار الموافقة الإعلانية بصورة مستقلة عبر منصة معتمدة عند تفعيل الإعلانات، مع إمكانية تغيير الاختيار أو سحبه عبر أدواتها."),
             ("الحقوق والاستفسارات", "للاستفسار عن البيانات أو طلب تصحيحها أو حذفها عندما يكون ذلك ممكنًا، استخدم عنوان البريد في صفحة التواصل. ستُحدّث هذه السياسة عند تفعيل خدمات جديدة أو تغيّر طريقة معالجة البيانات."),
         ],
         "sections_en": [
             ("Information we may process", "The site may process display-language and session preferences, search queries, and contact details submitted by visitors. Hosting and security logs may include IP addresses, browser information, request times, and similar technical data used to operate and protect the service."),
-            ("Analytics and visit measurement", "The site uses Google Analytics 4 (measurement ID G-8Y07BZZ16N) to understand visit counts, page views, referral sources, and how visitors use the site so performance and usability can be improved. Google may process technical data such as browser and device details, IP address, or cookie identifiers under its service settings and privacy policy. Visitors can manage cookies through their browser settings. Where prior consent for analytics technologies is legally required, an appropriate consent mechanism must be in place."),
+            ("Analytics and your choice", "Google Analytics 4 loads only after your explicit opt-in through Privacy preferences. If you agree, Google may process visits, page views, browser and device details, IP addresses and cookie identifiers to measure site usage. Our analytics settings disable Google signals and advertising personalization. Your choice is stored in your browser for up to 180 days. You can decline or withdraw permission through Privacy preferences in every page footer. Withdrawal disables analytics, removes accessible Google Analytics cookies on this site's domain and reloads the page."),
             ("Cookies and local storage", "Session cookies support site features and abuse-prevention rate limits. The appearance preference is stored in the visitor's browser. External services may use cookies or similar technologies subject to their own policies."),
             ("AI and third-party services", "Headlines and short discovery excerpts may be sent to Google Gemini to produce bilingual editorial briefs. External services may also be used for news discovery and image search. The site does not offer an in-article AI question-and-answer feature."),
             ("Advertising and identifiers", "When Google AdSense or other advertising providers are enabled, Google and third parties may use cookies, web beacons, IP addresses, and similar identifiers to serve and measure ads and detect fraud; personalization may be used where permitted by law. Third-party providers may place and read cookies on visitors' browsers or use similar technologies. Before serving ads in regions where consent is required, the site owner must implement an appropriate consent mechanism. Visitors can manage Google advertising settings through Google's official controls."),
             ("Storage and retention", "Articles, source links, and image-attribution metadata may be stored in the site's database. Do not submit passwords or confidential information through the contact form."),
+            ("Display services and advertising consent", "Your browser may contact external font and image providers while displaying a page; they may receive your IP address and request details. Analytics permission is not advertising consent. When advertising is enabled, a separate consent mechanism is managed through a certified platform, whose controls allow you to change or withdraw your choice."),
             ("Requests and changes", "For questions about personal data or requests to correct or delete it where feasible, use the contact email shown on the contact page. This policy will be updated when advertising or other data-processing services are enabled or materially changed."),
         ],
     },
@@ -9693,7 +10372,11 @@ def contact():
             if not sent:
                 error = "failed"
     legal_title = "اتصل بنا" if lang == "ar" else "Contact Us"
-    legal_body = "البريد الرسمي للتواصل: " + CONTACT_EMAIL
+    legal_body = (
+        "للاستفسارات والتصحيحات وبلاغات حقوق النصوص والصور، أرسل رابط المادة ووصف المشكلة إلى: "
+        if lang == "ar" else
+        "For enquiries, corrections and reporting text or image rights concerns, send the article link and a description to: "
+    ) + CONTACT_EMAIL
     return render_template(
         "index.html", page="legal", legal_slug="contact", legal_title=legal_title, legal_body=legal_body,
         contact_status="sent" if sent else error, contact_csrf_token=token,
@@ -9764,7 +10447,7 @@ def news_sitemap():
             if published.tzinfo is None:
                 published = published.replace(tzinfo=timezone.utc)
             published = published.astimezone(timezone.utc)
-            if published.timestamp() < cutoff:
+            if published.timestamp() < cutoff or published > now:
                 continue
             article_url = origin + url_for("article", slug=story["slug"], lang=lang, _external=False)
             title = html.escape(str(story.get("title") or "")[:200], quote=True)
@@ -9801,7 +10484,7 @@ def ads_txt():
 @app.get("/robots.txt")
 def robots():
     origin = _site_origin()
-    body = f"User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: {origin}/sitemap.xml\nSitemap: {origin}/news-sitemap.xml\n"
+    body = f"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /admin/\nSitemap: {origin}/sitemap.xml\nSitemap: {origin}/news-sitemap.xml\n"
     return app.response_class(body, mimetype="text/plain")
 
 @app.get("/media/editorial.svg")
@@ -9841,7 +10524,9 @@ def editorial_fallback_image():
     lines = lines[:3] or [CATEGORY_NAMES[category][lang]]
     if len(lines) == 3 and len(title) > sum(len(line) for line in lines):
         lines[-1] = lines[-1][:max_chars-1] + "…"
-    anchor, title_x = ("end", 1090) if lang == "ar" else ("start", 110)
+    # SVG anchors follow text direction: RTL "start" is the right-hand edge.
+    # Using "end" placed Arabic text to the right of x=1090, outside the image.
+    anchor, title_x = ("start", 1090) if lang == "ar" else ("start", 110)
     motif_x, pill_x = (220, 870) if lang == "ar" else (980, 110)
     direction = "rtl" if lang == "ar" else "ltr"
     title_y = 390 - (len(lines)-1)*27
@@ -9882,7 +10567,7 @@ def editorial_fallback_image():
   <circle cx="{pill_x+22}" cy="104" r="5" fill="{highlight}"/>
   <text x="{pill_x+38}" y="111" font-size="16" font-weight="700" fill="#fff">{category_text}</text>
   {title_nodes}
-  <text x="{title_x}" y="570" text-anchor="{anchor}" font-size="16" letter-spacing="2.2" font-weight="800" fill="#fff" fill-opacity=".78">{brand}</text>
+  <text x="{title_x}" y="570" text-anchor="{anchor}" direction="{direction}" unicode-bidi="plaintext" font-size="16" letter-spacing="2.2" font-weight="800" fill="#fff" fill-opacity=".78">{brand}</text>
 </svg>'''
     response = Response(svg, mimetype="image/svg+xml")
     response.headers["Cache-Control"] = "public, max-age=86400"
@@ -9948,6 +10633,65 @@ def _admin_csrf_valid() -> bool:
     supplied = str(request.form.get("csrf_token") or "")
     return bool(expected and supplied and _constant_time_text_equal(expected, supplied))
 
+
+def _admin_record_editorial_review(
+    slug: str, lang: str, status: str, expected_fingerprint: str,
+    reviewer_name: str, value_note: str, evidence_urls: list[str],
+) -> str:
+    """Append an authenticated review decision without modifying or hiding the article.
+
+    Lock and re-read the story in the same transaction: a background content/image
+    update after the reviewer opened the form must not silently inherit approval.
+    """
+    if lang not in {"ar", "en"} or status not in {"approved", "revoked"}:
+        return "invalid_action"
+    if len(reviewer_name.strip()) < 3:
+        return "reviewer_required"
+    if not _ensure_schema():
+        return "database_unavailable"
+    conn = _connect_db()
+    if conn is None:
+        return "database_unavailable"
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""
+                SELECT * FROM world_pulse_articles
+                WHERE slug = %s AND is_demo = FALSE FOR UPDATE
+            """, (slug,))
+            row = cur.fetchone()
+            if not row:
+                conn.rollback()
+                return "not_public"
+            story = _editorial_review_story(dict(row), lang)
+            fingerprint = _editorial_review_fingerprint(story, lang)
+            if status == "approved":
+                reason = _editorial_review_quality_reason(story, lang)
+                if reason:
+                    conn.rollback()
+                    return reason
+                if not _constant_time_text_equal(fingerprint, expected_fingerprint):
+                    conn.rollback()
+                    return "stale_preview"
+                if len(value_note.strip()) < 30 or not evidence_urls:
+                    conn.rollback()
+                    return "value_note_required"
+            cur.execute("""
+                INSERT INTO world_pulse_editorial_reviews (
+                    article_slug, language, status, content_fingerprint,
+                    reviewer_name, value_note, evidence_urls
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
+            """, (slug, lang, status, fingerprint, reviewer_name[:120],
+                  value_note[:2000], json.dumps(evidence_urls, ensure_ascii=False)))
+        conn.commit()
+        return status
+    except Exception as exc:
+        conn.rollback()
+        logger.warning("Editorial review could not be saved (%s)", type(exc).__name__)
+        return "database_unavailable"
+    finally:
+        _release_db_connection(conn)
+
+
 def _admin_image_rows() -> list[dict[str, Any]]:
     rows: dict[str, dict[str, Any]] = {}
     for row in _db_fetch_all():
@@ -9985,8 +10729,9 @@ def _admin_fetch_article_by_slug(slug: str) -> dict[str, Any] | None:
             cur.execute("""
                 SELECT slug, source_url, category, source_name, source_domain, image_url,
                        image_source, image_credit, image_credit_url, image_provider_url,
-                       image_license_url, image_checked_at, title_ar, title_en, summary_ar,
-                       summary_en, content_ar, content_en, published_at, fetched_at,
+                       image_license_url, image_checked_at, image_safety_reviewed,
+                       image_relevance_verified, title_ar, title_en, summary_ar,
+                       summary_en, content_ar, content_en, content_origin_ar, content_origin_en, published_at, fetched_at,
                        read_minutes, original_language, is_demo, is_hidden
                 FROM world_pulse_articles
                 WHERE slug = %s AND is_demo = FALSE
@@ -10046,7 +10791,7 @@ def _admin_list_articles(
                 SELECT slug, source_url, category, source_name, source_domain, image_url,
                        image_source, image_credit, image_credit_url, image_provider_url,
                        image_license_url, image_checked_at, title_ar, title_en, summary_ar,
-                       summary_en, content_ar, content_en, published_at, fetched_at,
+                       summary_en, content_ar, content_en, content_origin_ar, content_origin_en, published_at, fetched_at,
                        read_minutes, original_language, is_demo, is_hidden
                 FROM world_pulse_articles
                 WHERE """ + where_sql + """
@@ -10071,18 +10816,28 @@ def _admin_save_article(slug: str, values: dict[str, Any]) -> bool:
     conn = _connect_db()
     if conn is None:
         return False
+    # Manual form values never include these fields. An internal AI action may
+    # explicitly pass its recorded origin; saving it must not relabel it as manual.
+    origins = {
+        language: values.get(f"content_origin_{language}")
+        if values.get(f"content_origin_{language}") in {"ai_assisted", "source_excerpt", "admin_edited", "unknown"}
+        else "admin_edited"
+        for language in ("ar", "en")
+    }
     try:
         with conn.cursor() as cur:
             cur.execute("""
                 UPDATE world_pulse_articles
                 SET category = %s, title_ar = %s, title_en = %s,
                     summary_ar = %s, summary_en = %s, content_ar = %s, content_en = %s,
+                    content_origin_ar = %s, content_origin_en = %s,
                     read_minutes = %s
                 WHERE slug = %s AND is_demo = FALSE
             """, (
                 values["category"], values["title_ar"], values["title_en"],
                 values["summary_ar"], values["summary_en"], values["content_ar"],
-                values["content_en"], max(1, min(99, int(values.get("read_minutes", 1)))),
+                values["content_en"], origins["ar"], origins["en"],
+                max(1, min(99, int(values.get("read_minutes", 1)))),
                 slug,
             ))
             changed = cur.rowcount > 0
@@ -10325,7 +11080,7 @@ def _admin_set_article_hidden(slug: str, hidden: bool) -> bool:
 
 
 def _admin_create_article(values: dict[str, Any]) -> str:
-    """Insert a manually reviewed bilingual story; reject duplicates instead of overwriting."""
+    """Insert an admin-authored story; editorial approval is a separate explicit action."""
     if not _ensure_schema():
         return "database_unavailable"
     conn = _connect_db()
@@ -10341,11 +11096,11 @@ def _admin_create_article(values: dict[str, Any]) -> str:
                     slug, source_url, category, source_name, source_domain, image_url,
                     image_source, image_credit, image_credit_url, image_provider_url,
                     image_license_url, image_checked_at, title_ar, title_en, summary_ar,
-                    summary_en, content_ar, content_en, published_at, fetched_at,
+                    summary_en, content_ar, content_en, content_origin_ar, content_origin_en, published_at, fetched_at,
                     read_minutes, original_language, is_demo, is_hidden
                 ) VALUES (
                     %s, %s, %s, %s, %s, '', 'none', '', '', '', '', NULL,
-                    %s, %s, %s, %s, %s, %s, NOW(), NOW(), %s, %s, FALSE, FALSE
+                    %s, %s, %s, %s, %s, %s, 'admin_edited', 'admin_edited', NOW(), NOW(), %s, %s, FALSE, FALSE
                 )
             """, (
                 values["slug"], values["source_url"], values["category"],
@@ -10496,6 +11251,73 @@ def admin_index():
     if guard is not None:
         return guard
     return redirect(url_for("admin_monitor"))
+
+
+@app.route("/admin/editorial-review", methods=["GET", "POST"])
+def admin_editorial_review():
+    guard = _require_admin()
+    if guard is not None:
+        return guard
+    if request.method == "POST" and not _admin_csrf_valid():
+        abort(400)
+    slug = _clean_text(request.form.get("slug") if request.method == "POST" else request.args.get("slug", ""), 220)
+    lang = str(request.form.get("review_language") if request.method == "POST" else request.args.get("review_language", "ar"))
+    if lang not in {"ar", "en"}:
+        abort(400)
+    notice = str(session.pop("wp_review_notice", "") or "")
+    if request.method == "POST":
+        action = str(request.form.get("action") or "")
+        if action not in {"approve_review", "revoke_review"} or not slug:
+            abort(400)
+        reviewer = _clean_text(request.form.get("reviewer_name", ""), 120)
+        note = _clean_text(request.form.get("value_note", ""), 2000)
+        result = ""
+        evidence: list[str] = []
+        if len(reviewer) < 3:
+            result = "reviewer_required"
+        elif action == "approve_review":
+            confirmations = ("human_confirmed", "facts_confirmed", "rights_confirmed", "value_confirmed")
+            if not all(request.form.get(key) == "yes" for key in confirmations):
+                result = "missing_confirmations"
+            elif len(note) < 30:
+                result = "value_note_required"
+            else:
+                try:
+                    evidence = _editorial_evidence_links(request.form.get("evidence_urls", ""))
+                except ValueError as exc:
+                    result = str(exc)
+        if not result:
+            result = _admin_record_editorial_review(
+                slug, lang, "approved" if action == "approve_review" else "revoked",
+                str(request.form.get("content_fingerprint") or ""), reviewer, note, evidence,
+            )
+            if result in {"approved", "revoked"}:
+                session["wp_reviewer_name"] = reviewer
+        session["wp_review_notice"] = REVIEW_MESSAGES_AR.get(result, "تعذر تسجيل القرار. لم يتغير محتوى الخبر.")
+        return redirect(url_for("admin_editorial_review", slug=slug, review_language=lang))
+
+    selected = None
+    review = None
+    review_state = "unreviewed"
+    if slug:
+        row = _admin_fetch_article_by_slug(slug)
+        if row is None:
+            abort(404)
+        selected = _editorial_review_story(row, lang)
+        review = _db_fetch_editorial_review(slug, lang)
+        review_state = _editorial_review_state(selected, lang, review)
+    settings = _adsense_settings()
+    return render_template(
+        "admin_editorial_review.html", selected=selected,
+        review=review if (review or {}).get("status") in {"approved", "revoked"} else None,
+        review_language=lang, review_state=review_state,
+        review_message=REVIEW_MESSAGES_AR.get(review_state, ""),
+        content_fingerprint=_editorial_review_fingerprint(selected, lang) if selected else "",
+        review_quality_reason=_editorial_review_quality_reason(selected, lang) if selected else "",
+        reviewer_name=session.get("wp_reviewer_name", ""), notice=notice,
+        csrf_token=session.get("wp_admin_csrf", ""), ad_settings=settings,
+        publisher_id=_adsense_publisher_id(),
+    )
 
 
 @app.route("/admin/articles", methods=["GET", "POST"])

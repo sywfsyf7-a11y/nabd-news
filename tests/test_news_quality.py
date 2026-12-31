@@ -154,11 +154,16 @@ class NewsQualityTests(unittest.TestCase):
             "source_name": "Example News",
             "source_domain": "example.test",
             "original_language": "en",
+            "source_excerpt": "The agency described the next research phase and said teams would review the submitted data, prepare the instruments, check the available findings, and publish further details after the scheduled assessment.",
+            "source_excerpt_captured_at": datetime.now(timezone.utc),
         }
         old_raw = {
             "slug": "old-thin-story",
             "source_url": old["source_url"],
             "_database_backfill": True,
+            "original_language": "en",
+            "original_title": "Agency announces the next research phase",
+            "original_summary": old["source_excerpt"],
         }
         with patch.object(world_pulse, "MAX_ARTICLES_PER_REFRESH", 1):
             with patch.object(world_pulse, "_db_fetch_articles_needing_editorial", return_value=[old]):
@@ -175,7 +180,7 @@ class NewsQualityTests(unittest.TestCase):
         key = world_pulse._gemini_editorial_response_cooldown_state_key("gemini-3.5-flash-lite")
         self.assertEqual(
             key,
-            "gemini_cooldown:gemini-3.5-flash-lite:editorial:details-floor-v2",
+            "gemini_cooldown:gemini-3.5-flash-lite:editorial:source-evidence-partial-v3",
         )
 
 

@@ -262,9 +262,15 @@ def _api_image(story: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _article_object(row: dict[str, Any], lang: str) -> dict[str, Any] | None:
-    if not _api_source_row_allowed(row, lang):
-        return None
+    # Match the website's correction of legacy feed classifications before both
+    # publisher-policy checks and response serialization. Do not mutate the shared
+    # archive row used by another request.
     try:
+        corrected_category = _deps["_display_category"](row, lang)
+        if corrected_category != row.get("category"):
+            row = {**row, "category": corrected_category}
+        if not _api_source_row_allowed(row, lang):
+            return None
         story = _deps["_normalise_story"](row, lang)
     except Exception:
         return None
@@ -290,7 +296,8 @@ def _article_object(row: dict[str, Any], lang: str) -> dict[str, Any] | None:
         "published_at": _iso_utc(story.get("published_at") or story.get("fetched_at")),
         "read_minutes": max(1, min(60, int(story.get("read_minutes") or 1))),
         "headline_only": headline_only,
-        "ai_generated": bool(not headline_only and not source_only),
+        "ai_generated": bool(not headline_only and story.get("ai_enriched")),
+        "content_origin": str(story.get("content_origin") or "unknown"),
         "image": None if headline_only else _api_image(story),
     }
 
@@ -304,10 +311,8 @@ def _list_api_articles(lang: str, *, category: str | None = None) -> list[dict[s
     rows = sorted(rows, key=_sort_datetime, reverse=True)
     items: list[dict[str, Any]] = []
     for row in rows:
-        if category and row.get("category") != category:
-            continue
         item = _article_object(row, lang)
-        if item is not None:
+        if item is not None and (not category or item["category_slug"] == category):
             items.append(item)
     return items
 
@@ -555,8 +560,6 @@ def register_public_api_v1(app, dependencies: dict[str, Any]) -> None:
             ] if terms else []
         items = []
         for row in rows:
-            if not _api_source_row_allowed(row, lang):
-                continue
             item = _article_object(row, lang)
             if item is not None:
                 items.append(item)

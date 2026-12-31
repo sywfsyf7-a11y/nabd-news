@@ -115,9 +115,11 @@ class SiteExperienceTests(unittest.TestCase):
         self.assertIn("fetchpriority=", template)
         self.assertIn("story.image_is_illustrative", template)
         self.assertIn("article.image_is_illustrative", template)
-        self.assertIn("https://www.googletagmanager.com/gtag/js?id=G-8Y07BZZ16N", template)
-        self.assertIn("gtag('config', 'G-8Y07BZZ16N');", template)
-        self.assertEqual(template.count("G-8Y07BZZ16N"), 2)
+        self.assertNotIn('src="https://www.googletagmanager.com/', template)
+        self.assertNotIn("gtag('config'", template)
+        self.assertIn('id="analytics-config"', template)
+        self.assertIn("filename='js/privacy-preferences.js'", template)
+        self.assertIn("data-analytics-open", template)
         self.assertEqual(world_pulse.NEWS_REFRESH_MINUTES, 5)
         self.assertEqual(world_pulse.NEWS_DISCOVERY_REFRESH_MINUTES, 15)
         self.assertEqual(world_pulse.NEWS_RETRY_MINUTES, 5)
@@ -1168,10 +1170,10 @@ class SiteExperienceTests(unittest.TestCase):
     def test_news_is_persisted_before_image_provider_calls(self):
         raw = {
             "slug": "fresh-news-first",
-            "source_url": "https://example.com/fresh-news-first",
+            "source_url": "https://euronews.com/fresh-news-first",
             "category": "world",
-            "source_name": "Example News",
-            "source_domain": "example.com",
+            "source_name": "Euronews",
+            "source_domain": "euronews.com",
             "original_title": "A newly reported development",
             "original_summary": "The agency said the programme will begin a new phase this week, after researchers reviewed the published findings and checked the submitted data. Officials said the next assessment will examine the results, identify outstanding work, and prepare a further public update. The source describes the announced steps but does not provide a final outcome or a confirmed completion date.",
             "original_language": "en",
@@ -1729,10 +1731,10 @@ class PersistentPendingQueueTests(unittest.TestCase):
     def test_cleanup_deduplicates_without_dropping_oldest_or_newest_pending_items(self):
         items = [
             {
-                "source_url": f"https://example.com/pending/{index}",
+                "source_url": f"https://euronews.com/pending/{index}",
                 "category": "world",
                 "original_language": "en",
-                "source_domain": "example.com",
+                "source_domain": "euronews.com",
                 "original_title": f"Publisher reports a new development in story {index}",
                 "original_summary": (
                     "Officials said the programme will begin the next phase this week, with research teams "
@@ -1746,7 +1748,7 @@ class PersistentPendingQueueTests(unittest.TestCase):
         items.extend([
             dict(items[10]),
             {
-                "source_url": "https://example.com/already-published",
+                "source_url": "https://euronews.com/already-published",
                 "category": "world",
                 "original_language": "en",
             },
@@ -1754,7 +1756,7 @@ class PersistentPendingQueueTests(unittest.TestCase):
 
         cleaned = world_pulse._clean_pending_news_queue(
             items,
-            {"example.com/already-published"},
+            {"euronews.com/already-published"},
         )
 
         self.assertEqual(len(cleaned), 65)
@@ -2084,7 +2086,7 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
         self.assertIn("policies.google.com/technologies/partner-sites", template)
         self.assertIn("adssettings.google.com", template)
 
-    def test_ai_enriched_badge_requires_substantive_arabic_and_english_bodies(self):
+    def test_ai_enriched_badge_requires_recorded_origin_not_bilingual_completeness(self):
         row = {
             "slug": "ai-quality-check",
             "source_url": "https://www.theverge.com/news/ai-quality-check",
@@ -2110,7 +2112,12 @@ class BoundedImageProviderSearchTests(unittest.TestCase):
         complete_story = world_pulse._normalise_story(
             dict(row, content_ar=long_ar, content_en=long_en), "en"
         )
-        self.assertTrue(complete_story["ai_enriched"])
+        self.assertFalse(complete_story["ai_enriched"])
+        self.assertFalse(complete_story["details_from_source_excerpt"])
+        recorded_ai_story = world_pulse._normalise_story(
+            dict(row, content_en=long_en, content_origin_en="ai_assisted"), "en"
+        )
+        self.assertTrue(recorded_ai_story["ai_enriched"])
 
     def test_sitemaps_exclude_short_or_headline_only_article_pages(self):
         published = datetime.now(timezone.utc)

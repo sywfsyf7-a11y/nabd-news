@@ -1,10 +1,10 @@
 # Nabd News / نبض نيوز — publisher and image-source policy
 
-Google News RSS is the discovery transport. The publisher named on a story and the verified publisher URL are the attribution; Google News is not presented as the reporter. Only the curated publisher lists below are eligible. Results are checked against the article's native language and section before they enter the permanent Supabase queue.
+Discovery uses configured publisher RSS feeds and publisher-restricted Google News RSS. The publisher named on a story and the verified publisher URL are the attribution; Google News is not presented as the reporter. Only the curated publisher lists below are eligible. Results are checked against the article's native language and section before they enter the durable Supabase queue. A substantive direct RSS excerpt is preferred to headline-only discovery metadata.
 
-## One combined bilingual feed
+## Separate source-language editions
 
-The Arabic and English editions share the same stories and section filters. Each story retains its native source language. The site uses a complete, language-checked translation when one is available; otherwise, it labels the source language and displays the native story rather than inventing a translation. Politics, economy, technology, gaming, sports, science, culture, and world sections remain separate.
+The Arabic edition displays Arabic-origin stories and the English edition displays English-origin stories. Stored secondary translations do not move a story into the other language's edition. Each edition uses the same eight sections: politics, economy, technology, gaming, sports, science, culture and world. Language/category balancing in discovery and publication prevents one busy source-language lane from monopolizing the queue; it cannot guarantee that every section always has fresh eligible news.
 
 ## Curated publisher list
 

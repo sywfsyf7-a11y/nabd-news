@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>المراجعة التحريرية والإعلانات — نبض نيوز</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/admin-studio.css') }}">
+  <style>
+    :root{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#172033;background:#f3f6fb}
+    *{box-sizing:border-box}body{margin:0;padding:24px}main{max-width:1100px;margin:auto}
+    a{color:#ac2436;text-underline-offset:3px}h1{font-size:clamp(1.5rem,3vw,2.2rem)}h2{font-size:1.2rem}
+    p,li{line-height:1.9}.card{background:white;border:1px solid #dce4ee;border-radius:18px;padding:24px;margin:18px 0}
+    .muted{color:#596a82;font-size:.9rem}.actions{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+    .button,button{display:inline-block;background:#b8283a;color:white;padding:12px 18px;border:0;border-radius:10px;font:inherit;font-weight:700;text-decoration:none;cursor:pointer}
+    .secondary{background:#e5ebf3!important;color:#1c2b41!important}.notice{border-right:4px solid #ce9b35;background:#fff5df;padding:15px 20px;border-radius:10px;line-height:1.9}
+    .approved{border-color:#27815a;background:#ebf8f0}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+    .metric{padding:15px;border:1px solid #e2e7f0;border-radius:12px}.metric strong{display:block;margin-bottom:7px}
+    label{display:block;margin:16px 0 7px;font-weight:700}input[type=text],textarea,select{width:100%;padding:12px;border:1px solid #b7c4d5;border-radius:9px;font:inherit;background:white;color:#172033}
+    textarea{resize:vertical}fieldset{padding:0;border:0}fieldset:disabled{opacity:.65}.check{display:flex;gap:12px;align-items:flex-start;font-weight:500;line-height:1.9}.check input{margin-top:8px;flex:none}
+    .copy{white-space:pre-line;line-height:2;overflow-wrap:anywhere}.preview{max-width:100%;max-height:320px;border-radius:12px;object-fit:contain;background:#eaf0f7}
+    .url{direction:ltr;unicode-bidi:plaintext;overflow-wrap:anywhere}.history{background:#f6f8fb;border-radius:12px;padding:16px}
+    @media(max-width:700px){body{padding:12px}.card{padding:17px}.grid{grid-template-columns:1fr}}
+  </style>
+</head>
+<body><main>
+  <header class="studio-header"><a class="studio-brand" href="{{ url_for('admin_monitor') }}"><span class="studio-logo">نبض</span><span>Nabd News Studio</span></a><nav class="studio-links" aria-label="أقسام الإدارة"><a href="{{ url_for('admin_monitor') }}">نظرة عامة</a><a href="{{ url_for('admin_articles') }}">الأخبار</a><a href="{{ url_for('admin_editorial_review') }}" aria-current="page">المراجعة والإعلانات</a><a href="{{ url_for('index') }}">عرض الموقع</a></nav></header>
+  <h1>المراجعة التحريرية وجاهزية الإعلانات</h1>
+  <p class="muted">الجلب الآلي والنشر مستمران. هذه المراجعة تخص اعتماد نسخة محددة لعرض الإعلانات، ولا تحذف خبرًا ولا تغيّر حالة نشره. المراجعة هنا ليست موافقة من Google.</p>
+  {% if notice %}<div class="notice" role="status">{{ notice }}</div>{% endif %}
+  <section class="card">
+    <h2>إعداد الموقع</h2>
+    <div class="grid">
+      <div class="metric"><strong>معرّف الناشر</strong>{{ 'مهيأ بصيغة صحيحة' if ad_settings.publisher_id_valid else 'غير مهيأ' }}{% if publisher_id %}<p class="url muted">{{ publisher_id }}</p>{% endif %}<p class="muted">صحة الصيغة لا تثبت قبول الحساب.</p></div>
+      <div class="metric"><strong>إقرار إعداد منصة الموافقة</strong>{{ 'مؤكد في إعدادات الخادم' if ad_settings.consent_ready else 'لم يُؤكد بعد' }}<p class="muted">يجب نشر واختبار منصة الموافقة المعتمدة في حساب الإعلانات فعليًا.</p></div>
+      <div class="metric"><strong>تحميل الإعلانات</strong>{{ 'متاح للمقالات المعتمدة فقط' if ad_settings.enabled else 'معطل حاليًا' }}<p class="muted">الرئيسية والبحث والسياسات وصفحات الخطأ لا تطلب إعلانات.</p></div>
+    </div>
+    <p>الإعدادات الفنية لا تثبت أصالة المحتوى أو حقوق استخدامه. راجع جودة الموقع ككل، وبيانات الناشر ووسيلة الاتصال، والخصوصية والموافقة، وحالة الموقع داخل حساب AdSense قبل طلب المراجعة.</p>
+    <div class="actions"><a href="https://support.google.com/publisherpolicies/answer/11190248?hl=ar" target="_blank" rel="noopener noreferrer">سياسة المحتوى المكرر</a><a href="https://support.google.com/adsense/answer/13554116?hl=ar" target="_blank" rel="noopener noreferrer">متطلبات منصة الموافقة</a><a href="{{ url_for('static_page', page_key='editorial', lang='ar') }}">معايير الموقع</a></div>
+  </section>
+  {% if not selected %}
+    <section class="card"><h2>ابدأ من مادة تريد مراجعتها</h2><p>افتح إدارة الأخبار، حسّن النص عند الحاجة، ثم اختر «مراجعة للإعلانات» بجانب الخبر. راجع كل لغة بصورة مستقلة؛ نجاح الترجمة أو حفظ تعديل لا يسجل اعتمادًا بشريًا.</p><a class="button" href="{{ url_for('admin_articles') }}">فتح إدارة الأخبار</a></section>
+  {% else %}
+    <section class="card">
+      <div class="actions"><h2>النسخة الحالية: {{ 'العربية' if review_language == 'ar' else 'English' }}</h2><a href="{{ url_for('admin_editorial_review', slug=selected.slug, review_language='en' if review_language == 'ar' else 'ar') }}">فتح اللغة الأخرى</a><a href="{{ url_for('admin_articles', edit=selected.slug) }}">تعديل المادة</a><a href="{{ url_for('article', slug=selected.slug, lang=review_language) }}" target="_blank" rel="noopener noreferrer">معاينة الصفحة العامة</a></div>
+      <div class="notice {{ 'approved' if review_state == 'approved' else '' }}">{{ review_message }}</div>
+      <h3 dir="{{ 'rtl' if selected.display_language == 'ar' else 'ltr' }}">{{ selected.title }}</h3>
+      <p><strong>المصدر:</strong> <a href="{{ selected.source_url }}" target="_blank" rel="noopener noreferrer">{{ selected.source_name }}</a> · {{ selected.published_label }}</p>
+      <img class="preview" src="{{ public_image_url(selected.image_url) }}" alt="الصورة المعروضة حاليًا مع الخبر" loading="lazy">
+      <p class="muted">{{ selected.image_provider_name }} — {{ selected.image_license_name }}{% if selected.image_credit %} · {{ selected.image_credit }}{% endif %}{% if selected.image_credit_url %} · <a href="{{ selected.image_credit_url }}" target="_blank" rel="noopener noreferrer">صفحة الصورة</a>{% endif %}{% if selected.image_license_url %} · <a href="{{ selected.image_license_url }}" target="_blank" rel="noopener noreferrer">الترخيص</a>{% endif %}</p>
+      <div dir="{{ 'rtl' if selected.display_language == 'ar' else 'ltr' }}" lang="{{ selected.display_language }}"><h3>الملخص</h3><p class="copy">{{ selected.summary }}</p><h3>تفاصيل المقال</h3><div class="copy">{{ selected.content }}</div></div>
+      {% if review %}<div class="history" style="margin-top:22px"><strong>آخر قرار مسجل: {{ 'اعتماد' if review.status == 'approved' else 'سحب الاعتماد' }}</strong><p>{{ review.reviewer_name }} · {{ review.reviewed_at }}</p><p class="copy">{{ review.value_note }}</p>{% for evidence in review.evidence_urls or [] %}<p class="url"><a href="{{ evidence }}" target="_blank" rel="noopener noreferrer">{{ evidence }}</a></p>{% endfor %}<p class="muted">هذا سجل داخلي. لا يُنسب للمراجع تأليف التقرير الأصلي أو تمثيل Google.</p></div>{% endif %}
+    </section>
+    <section class="card">
+      <h2>تسجيل مراجعة بشرية لهذه النسخة</h2>
+      <p>يجب أن تكون القيمة المضافة موجودة في المقال نفسه: سياق موثق، تفسير، مقارنة مصادر أو تنظيم تحريري مفيد. كتابة ملاحظة هنا أو زيادة عدد الكلمات لا تضيف قيمة للمقال تلقائيًا.</p>
+      <form method="post" action="{{ url_for('admin_editorial_review') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="slug" value="{{ selected.slug }}"><input type="hidden" name="review_language" value="{{ review_language }}"><input type="hidden" name="content_fingerprint" value="{{ content_fingerprint }}"><input type="hidden" name="action" value="approve_review">
+        <fieldset {% if review_quality_reason %}disabled{% endif %}>
+          <label for="reviewer">اسم المراجع الفعلي — يُحفظ داخل الإدارة</label><input id="reviewer" type="text" name="reviewer_name" minlength="3" maxlength="120" required value="{{ reviewer_name }}" autocomplete="name">
+          <label for="evidence">المصادر التي فتحتها للتحقق — رابط HTTPS في كل سطر</label><textarea id="evidence" name="evidence_urls" dir="ltr" rows="3" maxlength="5000" required>{{ selected.source_url }}</textarea>
+          <label for="value-note">ما القيمة الأصلية التي أضفتها أو تحققت من وجودها في النص؟</label><textarea id="value-note" name="value_note" minlength="30" maxlength="2000" rows="4" required placeholder="اذكر الفقرات أو المقارنات أو السياق الموثق الذي يفيد القارئ، ومصدره."></textarea>
+          <label class="check"><input type="checkbox" name="human_confirmed" value="yes" required><span>قرأت هذه النسخة بنفسي؛ لم أعتمد على نجاح نموذج ذكاء اصطناعي أو اختبارات آلية بوصفها مراجعة بشرية.</span></label>
+          <label class="check"><input type="checkbox" name="facts_confirmed" value="yes" required><span>راجعت الأسماء والأرقام والتواريخ والادعاءات والعنوان والصورة مقابل المصادر، ولم أجد معلومات مختلقة أو صورة توحي كذبًا بأنها توثّق الحدث.</span></label>
+          <label class="check"><input type="checkbox" name="rights_confirmed" value="yes" required><span>تحققت من حقوق النص والصورة والإسناد، ومن عدم وجود محتوى مخالف لسياسات الناشرين أو محتوى حساس يحتاج إيقاف الإعلانات.</span></label>
+          <label class="check"><input type="checkbox" name="value_confirmed" value="yes" required><span>يوجد في نص المقال نفسه إسهام تحريري مفيد؛ المادة ليست مجرد نقل أو ترجمة أو تبديل كلمات مقال آخر.</span></label>
+          <button type="submit">تسجيل المراجعة واعتماد هذه النسخة للإعلانات</button>
+        </fieldset>
+      </form>
+      <p class="muted">تُسجل هوية المراجع ووقت القرار والمصادر وبصمة النسخة. أي تغيير لاحق بالنص أو الصورة أو المصدر يبطل مطابقة الاعتماد ويوقف إعلانات تلك النسخة حتى تُراجع من جديد.</p>
+      {% if review %}
+        <form method="post" action="{{ url_for('admin_editorial_review') }}" style="margin-top:24px">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="slug" value="{{ selected.slug }}"><input type="hidden" name="review_language" value="{{ review_language }}"><input type="hidden" name="action" value="revoke_review">
+          <label for="revoke-reviewer">اسم من يسحب الاعتماد</label><input id="revoke-reviewer" type="text" name="reviewer_name" minlength="3" maxlength="120" required value="{{ reviewer_name }}">
+          <label for="revoke-note">سبب السحب (اختياري)</label><textarea id="revoke-note" name="value_note" maxlength="2000" rows="2"></textarea>
+          <button type="submit" class="secondary" style="margin-top:14px">سحب اعتماد الإعلانات مع إبقاء الخبر</button>
+        </form>
+      {% endif %}
+    </section>
+  {% endif %}
+</main></body></html>

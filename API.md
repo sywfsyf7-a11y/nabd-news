@@ -13,6 +13,8 @@ Base URL: `https://nabd-news.onrender.com`
 - Unknown categories and invalid parameters return HTTP 400 with `{"error":{"code":"invalid_parameter","message":"..."}}`. Missing articles return HTTP 404 as JSON. Rate limit responses use HTTP 429.
 - Results use the same source allowlist, language integrity, hidden/demo-story, publisher rights, and headline-only policies as the website. No endpoint returns full publisher article text. The API returns the on-site headline and our short summary only.
 - `headline_only: true` means a publisher is available only as a headline and source link under the current policy (for example, certain BBC and Al Jazeera entries). Such records have `summary: null`, `ai_generated: false`, and no image. Mobile clients should open `source_url` directly.
+- `content_origin` reports the recorded origin of the displayed language: `ai_assisted`, `source_excerpt`, `admin_edited`, or `unknown`. It is written when the content is generated, copied from its bounded RSS excerpt, or edited in administration. Legacy records remain `unknown`; article length or the presence of a translation does not establish origin.
+- `ai_generated` remains a boolean for compatibility and is true only for recorded `ai_assisted` content. False means no current AI origin is recorded; it does not certify human authorship. In particular, `admin_edited` may include previously assisted material and does not imply an explicit human review or AdSense approval.
 - `image` is returned only when the stored image has validated licence data, source-page provenance, and relevance metadata. It is `null` for local illustrations, unverified photos, or incomplete provenance. This avoids treating an illustrative graphic as a documentary photo or returning an image without reuse evidence.
 
 ## Article response shape
@@ -33,6 +35,7 @@ All article endpoints return this object inside the list `items` array or direct
   "read_minutes": 2,
   "headline_only": false,
   "ai_generated": true,
+  "content_origin": "ai_assisted",
   "image": {
     "url": "https://images.example.org/photo.jpg",
     "credit": "Photographer Name",

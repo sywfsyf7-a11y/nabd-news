@@ -36,7 +36,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - name: Build production CSS
-        run: npm install --no-audit --no-fund && npm run build:css
+        run: npm ci --no-audit --no-fund && npm run build:css
+      - name: Verify the deployed stylesheet matches the templates
+        run: git diff --exit-code -- static/css/site.css
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Compile Python

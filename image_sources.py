@@ -76,7 +76,7 @@ def search_openverse_image(
     try:
         with urlopen_func(request_obj, timeout=timeout_seconds) as response:
             data = json.loads(response.read(2_000_000).decode("utf-8", errors="replace"))
-        best: tuple[float, dict[str, Any]] | None = None
+        ranked: list[tuple[float, dict[str, Any]]] = []
         for item in (data.get("results") or [])[:20]:
             if not isinstance(item, dict) or item.get("mature") is True:
                 continue
@@ -148,9 +148,16 @@ def search_openverse_image(
                 "image_license_label": license_label,
                 "_image_relevance_score": score,
             }
-            if best is None or score > best[0]:
-                best = (score, result)
-        return best[1] if best else {}
+            ranked.append((score, result))
+        if not ranked:
+            return {}
+        ranked.sort(key=lambda entry: entry[0], reverse=True)
+        result = dict(ranked[0][1])
+        if len(ranked) > 1:
+            # Keep a small alternative set: the best metadata match can still be
+            # off-topic or unsuitable when its actual pixels are reviewed.
+            result["_image_candidates"] = [dict(item) for _score, item in ranked[1:3]]
+        return result
     except Exception as exc:
         # Avoid leaking upstream response bodies, credentials or full request URLs to logs.
         logger.debug("Openverse image lookup failed (%s)", type(exc).__name__)

@@ -102,12 +102,17 @@ class AdminArchiveManagementTests(unittest.TestCase):
                 with patch.object(world_pulse, "_read_shared_archive_cache", return_value=(cached_rows, 0.01)):
                     with patch.object(world_pulse, "_write_shared_archive_cache") as write_shared:
                         with patch.object(world_pulse, "_archive_file_lock", return_value=MagicMock()):
-                            with patch.object(world_pulse, "_archive_unlock"):
+                            # Archive handles are mocked here. Do not let that mock
+                            # suppress closing a real, unrelated display-cache lock.
+                            with patch.object(world_pulse, "_archive_unlock"), patch.object(
+                                world_pulse, "_mark_shared_display_cache_stale"
+                            ) as invalidate_display:
                                 with patch.object(world_pulse, "_MEMORY_ARTICLES", memory):
                                     world_pulse._remove_article_from_archive_cache("story-to-hide")
 
         self.assertEqual([row["slug"] for row in write_shared.call_args.args[0]], ["story-visible"])
         self.assertNotIn(hidden["source_url"], memory)
+        invalidate_display.assert_called_once_with(hard=True)
 
     def test_hide_from_a_cold_worker_does_not_create_an_empty_shared_archive(self):
         with patch.object(world_pulse, "_DB_ARTICLES_CACHE", None):
@@ -115,7 +120,9 @@ class AdminArchiveManagementTests(unittest.TestCase):
                 with patch.object(world_pulse, "_read_shared_archive_cache", return_value=None):
                     with patch.object(world_pulse, "_write_shared_archive_cache") as write_shared:
                         with patch.object(world_pulse, "_archive_file_lock", return_value=MagicMock()):
-                            with patch.object(world_pulse, "_archive_unlock"):
+                            with patch.object(world_pulse, "_archive_unlock"), patch.object(
+                                world_pulse, "_mark_shared_display_cache_stale"
+                            ):
                                 world_pulse._remove_article_from_archive_cache("story-to-hide")
         write_shared.assert_not_called()
 

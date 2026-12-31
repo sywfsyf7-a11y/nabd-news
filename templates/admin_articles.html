@@ -55,6 +55,7 @@
       <a class="button dark" href="{{ url_for('admin_monitor') }}">لوحة المراقبة</a>
       <a class="button secondary" href="{{ url_for('admin_sources') }}">المصادر والصور</a>
       <a class="button secondary" href="{{ url_for('admin_audit') }}">تدقيق الأرشيف</a>
+      <a class="button secondary" href="{{ url_for('admin_editorial_review') }}">المراجعة والإعلانات</a>
       <form method="post" action="{{ url_for('admin_logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="secondary" type="submit">تسجيل الخروج</button></form>
     </div>
   </header>
@@ -199,6 +200,7 @@
         </div>
         <div class="row-actions">
           <a class="button secondary" href="{{ url_for('admin_articles', q=query, category=active_category, show_hidden='1' if show_hidden else '0', page=page, edit=row.slug) }}">تعديل</a>
+          <a class="button secondary" href="{{ url_for('admin_editorial_review', slug=row.slug, review_language=row.original_language) }}">مراجعة للإعلانات</a>
           <form method="post" action="{{ url_for('admin_articles', q=query, category=active_category, show_hidden='1' if show_hidden else '0', page=page) }}" onsubmit="return confirm('سيتم إخفاء الخبر من الموقع مع الاحتفاظ به في الأرشيف. هل تريد المتابعة؟');">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="{{ 'restore_article' if row.is_hidden else 'hide_article' }}"><input type="hidden" name="slug" value="{{ row.slug }}">
             <button class="{{ 'secondary' if not row.is_hidden else '' }}" type="submit">{{ 'استعادة' if row.is_hidden else 'إخفاء الخبر' }}</button>

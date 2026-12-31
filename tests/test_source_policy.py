@@ -74,8 +74,9 @@ class SourcePolicyTests(unittest.TestCase):
 
     def test_persisted_news_queue_prunes_unpublishable_legacy_items(self):
         valid = {
-            "source_url": "https://example.com/story-valid",
-            "source_domain": "example.com",
+            "source_url": "https://euronews.com/story-valid",
+            "source_domain": "euronews.com",
+            "category": "world",
             "original_language": "en",
             "original_title": "Agency announces the next research phase",
             "original_summary": (
@@ -85,18 +86,19 @@ class SourcePolicyTests(unittest.TestCase):
             ),
         }
         thin = {
-            "source_url": "https://example.com/story-thin",
-            "source_domain": "example.com",
+            "source_url": "https://euronews.com/story-thin",
+            "source_domain": "euronews.com",
+            "category": "world",
             "original_language": "en",
             "original_title": "Short update announced",
             "original_summary": "A brief update was announced.",
         }
         headline_only = dict(
             valid,
-            source_url="https://example.com/story-headline-only",
+            source_url="https://euronews.com/story-headline-only",
             headline_only=True,
         )
-        duplicate = dict(valid, source_url="https://example.com/story-known")
+        duplicate = dict(valid, source_url="https://euronews.com/story-known")
         cleaned = world_pulse._clean_pending_news_queue(
             [thin, headline_only, duplicate, valid],
             {world_pulse._canonical_story_url(duplicate["source_url"])},

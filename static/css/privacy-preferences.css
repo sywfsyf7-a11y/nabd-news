@@ -1,0 +1,16 @@
+.privacy-preferences{position:fixed;inset:auto 1rem 1rem auto;z-index:100;box-sizing:border-box;width:min(32rem,calc(100vw - 2rem));max-height:85vh;overflow:auto;margin:0;padding:1.35rem;border:1px solid #cbd5e1;border-radius:1rem;background:#fff;color:#1e293b;box-shadow:0 16px 50px #0f172a29;text-align:start;font:inherit}
+html[dir="rtl"] .privacy-preferences{inset:auto auto 1rem 1rem}
+.privacy-preferences::backdrop{background:#0f172a66}
+.privacy-preferences h2{font-size:1rem;font-weight:800;margin:0 0 .65rem}
+.privacy-preferences p{font-size:.85rem;line-height:1.8;margin:.6rem 0}
+.privacy-preferences .privacy-actions{display:flex;flex-wrap:wrap;gap:.55rem;margin:.85rem 0}
+.privacy-actions button{padding:.6rem .8rem;border:1px solid #94a3b8;border-radius:.6rem;background:#f8fafc;color:#1e293b;font:inherit;font-size:.8rem;font-weight:700;cursor:pointer}
+.privacy-actions button:focus-visible{outline:3px solid #e11d48;outline-offset:2px}
+.privacy-actions button:disabled{opacity:.55;cursor:not-allowed}
+.privacy-preferences .privacy-note,.privacy-preferences .privacy-status{font-size:.75rem;color:#475569}
+.privacy-preferences a{text-decoration:underline;text-underline-offset:3px;color:#be123c}
+html[data-theme="dark"] .privacy-preferences{background:#111b2d;border-color:#45566f;color:#edf2f7}
+html[data-theme="dark"] .privacy-preferences .privacy-note,html[data-theme="dark"] .privacy-preferences .privacy-status{color:#cbd5e1}
+html[data-theme="dark"] .privacy-actions button{background:#263449;color:#f1f5f9;border-color:#64748b}
+html[data-theme="dark"] .privacy-preferences a{color:#fda4af}
+@media(max-width:480px){.privacy-preferences{padding:1rem}.privacy-actions button{flex:1 1 auto}}
