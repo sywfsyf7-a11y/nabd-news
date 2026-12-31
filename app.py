@@ -48,7 +48,10 @@ from editorial_review import (
     review_matches as _editorial_review_matches,
     evidence_links as _editorial_evidence_links,
 )
-from newsroom_operations import OperationsStore, LocalLoginLimiter, LeaseLost, OPERATIONS_SCHEMA_SQL
+from newsroom_operations import (
+    OperationsStore, LocalLoginLimiter, LeaseLost,
+    OPERATIONS_SCHEMA_SQL, PRIVATE_APP_SCHEMA_SECURITY_SQL,
+)
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request, session, url_for
@@ -1234,6 +1237,8 @@ CREATE INDEX IF NOT EXISTS idx_world_pulse_hidden_live_date
 """
 SCHEMA_SQL += REVIEW_SCHEMA_SQL
 SCHEMA_SQL += OPERATIONS_SCHEMA_SQL
+# Apply private Data API access rules after all ten application tables exist.
+SCHEMA_SQL += PRIVATE_APP_SCHEMA_SECURITY_SQL
 
 def _database_url() -> str:
     dsn = (os.getenv("SUPABASE_POOLER_URL") or os.getenv("DATABASE_URL") or "").strip()

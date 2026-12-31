@@ -171,6 +171,8 @@ def export_snapshot(connection: Any, *, commit: str = "", max_bytes: int = MAX_U
     Caller supplies an idle connection and must close/release it. Its original
     session settings are restored before return, including for a pooled connection.
     The returned file is positioned at zero and must be closed by its owner.
+    row_security=off does not bypass RLS: PostgreSQL refuses the export if RLS
+    would filter rows for the supplied role, preventing a silently incomplete copy.
     """
     output = tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")
     digest = hashlib.sha256()
@@ -194,6 +196,7 @@ def export_snapshot(connection: Any, *, commit: str = "", max_bytes: int = MAX_U
         with _temporary_session(connection, isolation_level="REPEATABLE READ", readonly=True, autocommit=False):
             with connection.cursor() as cursor:
                 cursor.execute("SET LOCAL statement_timeout = '20000ms'")
+                cursor.execute("SET LOCAL row_security = off")
                 tables = _application_tables(cursor)
             with gzip.GzipFile(fileobj=output, mode="wb", mtime=0) as stream:
                 write_record(stream, {

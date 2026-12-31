@@ -3,6 +3,7 @@
 Run with NABD_TEST_DATABASE_URL pointing to database ``nabd_test`` on loopback.
 Each test class owns a random schema, independent of backup/public-schema tests.
 Without that explicit environment variable the entire class is skipped.
+The test connection must also be able to create and assume temporary test roles.
 """
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -15,7 +16,10 @@ import psycopg2
 from psycopg2 import sql
 from psycopg2.extensions import parse_dsn
 
-from newsroom_operations import LeaseLost, OperationsStore, OPERATIONS_SCHEMA_SQL
+from newsroom_operations import (
+    LeaseLost, OperationsStore, OPERATIONS_SCHEMA_SQL,
+    PRIVATE_APP_SCHEMA_SECURITY_SQL, PRIVATE_APP_TABLES,
+)
 
 
 TEST_DSN = os.getenv("NABD_TEST_DATABASE_URL", "").strip()
@@ -36,8 +40,10 @@ class PostgreSQLOperationsTests(unittest.TestCase):
         try:
             with cls.connect() as conn, conn.cursor() as cur:
                 cur.execute(OPERATIONS_SCHEMA_SQL)
+                cur.execute(PRIVATE_APP_SCHEMA_SECURITY_SQL)
                 # A second execution represents an ordinary application restart.
                 cur.execute(OPERATIONS_SCHEMA_SQL)
+                cur.execute(PRIVATE_APP_SCHEMA_SECURITY_SQL)
                 cur.execute("CREATE TABLE fence_probe (probe_key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
         except Exception:
             cls.tearDownClass()
@@ -232,6 +238,67 @@ class PostgreSQLOperationsTests(unittest.TestCase):
             count, old_count = cur.fetchone()
             self.assertLessEqual(count, 200)
             self.assertEqual(old_count, 0)
+
+    def test_non_owner_with_dml_grants_cannot_access_operations_rows(self):
+        store = self.store()
+        state, owner = store.claim("news_refresh")
+        self.assertEqual(state, "acquired")
+        self.assertTrue(store.start_run(owner, "news_refresh"))
+        self.assertTrue(store.login_attempt("test-client", limit=5, window=900)[0])
+        self.assertTrue(store.audit_request("admin_monitor", "test_image_search", "", 200))
+        tables = {
+            "world_pulse_job_leases": (
+                "job_kind",
+                "(job_key,owner_token,job_kind,expires_at) VALUES ('other','other','news_refresh',NOW()+INTERVAL '1 minute')",
+            ),
+            "world_pulse_operation_runs": ("stage", "(run_id,job_kind) VALUES ('other','news_refresh')"),
+            "world_pulse_admin_request_audit": ("target", "(endpoint,action,response_status) VALUES ('admin_monitor','test',200)"),
+            "world_pulse_admin_login_limits": ("attempts", "(client_key,attempts) VALUES ('other',1)"),
+        }
+        role = "nabd_operations_reader_" + uuid.uuid4().hex
+        with self.admin.cursor() as cur:
+            cur.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOSUPERUSER NOBYPASSRLS").format(sql.Identifier(role)))
+        reader = None
+        try:
+            with self.connect() as conn, conn.cursor() as cur:
+                cur.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sql.Identifier(self.schema), sql.Identifier(role)))
+                cur.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {} TO {}").format(sql.Identifier(self.schema), sql.Identifier(role)))
+                cur.execute(sql.SQL("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {} TO {}").format(sql.Identifier(self.schema), sql.Identifier(role)))
+                cur.execute("INSERT INTO fence_probe VALUES ('visible-control',1)")
+            reader = self.connect()
+            reader.autocommit = True
+            with reader.cursor() as cur:
+                cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(role)))
+                cur.execute("SELECT value FROM fence_probe")
+                self.assertEqual(cur.fetchall(), [(1,)])
+                for table, (column, insert) in tables.items():
+                    with self.subTest(table=table):
+                        cur.execute(sql.SQL("SELECT COUNT(*) FROM {}").format(sql.Identifier(table)))
+                        self.assertEqual(cur.fetchone()[0], 0)
+                        cur.execute(sql.SQL("UPDATE {} SET {}={}").format(sql.Identifier(table), sql.Identifier(column), sql.Identifier(column)))
+                        self.assertEqual(cur.rowcount, 0)
+                        cur.execute(sql.SQL("DELETE FROM {}").format(sql.Identifier(table)))
+                        self.assertEqual(cur.rowcount, 0)
+                        with self.assertRaises(psycopg2.errors.InsufficientPrivilege) as denied:
+                            cur.execute(sql.SQL("INSERT INTO {} ").format(sql.Identifier(table)) + sql.SQL(insert))
+                        self.assertIn("row-level security", str(denied.exception))
+            # The private owner still sees every row and can use all store operations.
+            with self.connect() as conn, conn.cursor() as cur:
+                for table in tables:
+                    cur.execute(sql.SQL("SELECT COUNT(*) FROM {}").format(sql.Identifier(table)))
+                    self.assertEqual(cur.fetchone()[0], 1)
+            self.assertTrue(store.renew(owner))
+            self.assertTrue(store.progress(owner, "saving", {"saved": 1}))
+            self.assertTrue(store.finish(owner, "success", "", 1))
+            self.assertTrue(store.snapshot()["available"])
+            self.assertTrue(store.release_lease(owner))
+            store.clear_login_attempts("test-client")
+        finally:
+            if reader is not None:
+                reader.close()
+            with self.admin.cursor() as cur:
+                cur.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))
+                cur.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
 
 
 if __name__ == "__main__":
