@@ -442,6 +442,36 @@ class PostgreSQLBackupTests(unittest.TestCase):
                                    ("isolation_level", "readonly", "deferrable", "autocommit")), before)
             self.execute(self.source, "INSERT INTO world_pulse_articles (title_ar) VALUES ('write after failed export')")
 
+    def test_rls_filtered_reader_export_is_refused_but_owner_export_succeeds(self):
+        self.seed_article()
+        role = "nabd_backup_test_reader_" + uuid4().hex[:12]
+        with self.admin.cursor() as cursor:
+            cursor.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS").format(sql.Identifier(role)))
+
+        def remove_role():
+            self.execute(self.source, sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))
+            with self.admin.cursor() as cursor:
+                cursor.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
+
+        self.addCleanup(remove_role)
+        self.execute(self.source, sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(sql.Identifier(role)))
+        self.execute(self.source, sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA public TO {}").format(sql.Identifier(role)))
+        self.execute(self.source, "ALTER TABLE world_pulse_articles ENABLE ROW LEVEL SECURITY")
+        reader = psycopg2.connect(**{**self.parameters, "dbname": self.databases[0]})
+        self.addCleanup(reader.close)
+        self.execute(reader, sql.SQL("SET ROLE {}").format(sql.Identifier(role)))
+        # This role has SELECT, but no RLS policy: an ordinary read silently hides the row.
+        self.assertEqual(self.rows(reader, "SELECT COUNT(*) FROM world_pulse_articles"), [(0,)])
+        returned = None
+        with self.assertRaises(psycopg2.errors.InsufficientPrivilege):
+            returned = export_snapshot(reader)
+        self.assertIsNone(returned)
+        self.assertEqual(self.rows(reader, "SHOW row_security"), [("on",)])
+        # The owner can read all rows; the same export path succeeds without changing RLS.
+        file, manifest = self.exported()
+        self.assertEqual(manifest["tables"]["world_pulse_articles"], 1)
+        self.assertEqual(inspect_snapshot(file)["tables"], manifest["tables"])
+
     def test_oversized_image_is_rejected_before_named_cursor_transfer(self):
         self.execute(self.source, "INSERT INTO world_pulse_generated_images VALUES ('large', 'image/png', %s)", (b"x" * 5000,))
         named_cursors = []

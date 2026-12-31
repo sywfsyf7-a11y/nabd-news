@@ -55,6 +55,71 @@ CREATE TABLE IF NOT EXISTS world_pulse_admin_login_limits (
 );
 """
 
+# These tables are used through Flask's private PostgreSQL connection, never
+# through the browser/Data API. Keep this list explicit; unrelated tables and
+# default privileges belong to their own applications.
+PRIVATE_APP_TABLES = (
+    "world_pulse_articles",
+    "world_pulse_controls",
+    "world_pulse_runtime_state",
+    "world_pulse_generated_images",
+    "world_pulse_catalogued_images",
+    "world_pulse_editorial_reviews",
+    "world_pulse_job_leases",
+    "world_pulse_operation_runs",
+    "world_pulse_admin_request_audit",
+    "world_pulse_admin_login_limits",
+)
+
+PRIVATE_APP_SCHEMA_SECURITY_SQL = f"""
+DO $world_pulse_private_access$
+DECLARE
+    app_table TEXT;
+    table_ref REGCLASS;
+    owned_sequence REGCLASS;
+    api_role TEXT;
+BEGIN
+    FOREACH app_table IN ARRAY ARRAY[{', '.join("'" + name + "'" for name in PRIVATE_APP_TABLES)}]
+    LOOP
+        table_ref := to_regclass(format('%I.%I', current_schema(), app_table));
+        IF table_ref IS NULL THEN
+            CONTINUE;
+        END IF;
+        -- Default deny for ordinary roles even if a grant is later reintroduced.
+        -- Do not FORCE RLS: the private owner and BYPASSRLS roles retain access.
+        EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', table_ref);
+        EXECUTE format('REVOKE ALL PRIVILEGES ON TABLE %s FROM PUBLIC', table_ref);
+        FOR api_role IN
+            SELECT rolname FROM pg_catalog.pg_roles
+            WHERE rolname IN ('anon', 'authenticated')
+        LOOP
+            EXECUTE format('REVOKE ALL PRIVILEGES ON TABLE %s FROM %I', table_ref, api_role);
+        END LOOP;
+        -- Serial/identity sequences owned by these tables only. In particular,
+        -- do not change sequences belonging to an unrelated application.
+        FOR owned_sequence IN
+            SELECT dep.objid::regclass
+            FROM pg_catalog.pg_depend dep
+            JOIN pg_catalog.pg_class sequence_relation ON sequence_relation.oid = dep.objid
+            WHERE dep.classid = 'pg_catalog.pg_class'::regclass
+              AND dep.refclassid = 'pg_catalog.pg_class'::regclass
+              AND dep.refobjid = table_ref
+              AND dep.deptype IN ('a', 'i')
+              AND sequence_relation.relkind = 'S'
+        LOOP
+            EXECUTE format('REVOKE ALL PRIVILEGES ON SEQUENCE %s FROM PUBLIC', owned_sequence);
+            FOR api_role IN
+                SELECT rolname FROM pg_catalog.pg_roles
+                WHERE rolname IN ('anon', 'authenticated')
+            LOOP
+                EXECUTE format('REVOKE ALL PRIVILEGES ON SEQUENCE %s FROM %I', owned_sequence, api_role);
+            END LOOP;
+        END LOOP;
+    END LOOP;
+END;
+$world_pulse_private_access$;
+"""
+
 STAGES = {
     "starting": "بدء الدورة",
     "archive": "فحص الأرشيف",
