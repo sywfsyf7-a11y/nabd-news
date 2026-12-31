@@ -12,6 +12,12 @@ on:
       - "API.md"
       - "migrations/**"
       - "image_sources.py"
+      - "news_sources.py"
+      - "newsroom_operations.py"
+      - "newsroom_backup.py"
+      - "editorial_review.py"
+      - "templates/**"
+      - "scripts/newsroom_backup.py"
       - "trigger_news_refresh.py"
       - "render.yaml"
       - "requirements.txt"
@@ -24,6 +30,12 @@ on:
       - "API.md"
       - "migrations/**"
       - "image_sources.py"
+      - "news_sources.py"
+      - "newsroom_operations.py"
+      - "newsroom_backup.py"
+      - "editorial_review.py"
+      - "templates/**"
+      - "scripts/newsroom_backup.py"
       - "trigger_news_refresh.py"
       - "render.yaml"
       - "requirements.txt"
@@ -57,7 +69,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
       - name: Compile Python modules
-        run: python -m py_compile app.py image_sources.py trigger_news_refresh.py public_api_v1.py
+        run: python -m py_compile app.py image_sources.py news_sources.py newsroom_operations.py newsroom_backup.py editorial_review.py trigger_news_refresh.py public_api_v1.py scripts/newsroom_backup.py
       - name: Run regression tests
         run: python -m unittest discover -s tests -v
 

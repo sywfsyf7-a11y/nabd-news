@@ -14,16 +14,16 @@ This README describes the repository's current behavior and deployment configura
 
 | Stage | Behavior |
 | --- | --- |
-| Discover | Read configured publisher RSS feeds and publisher-restricted Google News feeds across eight categories and both source languages. Google News is a discovery transport, not the credited reporter. |
+| Discover | Read eligible publisher RSS first, then use bounded publisher-restricted Google reserves for missing/weak category-language lanes and periodic diversity checks. Google News is a discovery transport, not the credited reporter. |
 | Validate | Check source/domain/category/language, publication freshness, duplicates, rights restrictions and whether the source excerpt supports a useful brief. Do not scrape full publisher articles to reconstruct reporting. |
 | Queue | Persist eligible items in `world_pulse_runtime_state`. Admission balances languages and categories; language cursors survive restarts. Publication alternates available Arabic/English lanes. |
 | Prepare | Use Gemini to prepare source-grounded titles, summaries and details. Keep valid per-story responses even if another item in the same batch fails. Do not invent missing information. |
 | Persist | Save the article to `world_pulse_articles` before optional image discovery. A failed database write does not count as successful publication. |
-| Illustrate | Search eligible catalogues, verify item rights, review image pixels for topic/safety, and store validated image bytes in Supabase. Otherwise use a clearly labelled generated illustration or local topic-specific SVG art. |
+| Illustrate | Search eligible catalogues, verify item rights at the original source, review image pixels for topic/safety, and store validated bytes and rights in Supabase. Otherwise use local topic-specific SVG art. New Gemini image generation is disabled in both automatic and admin paths. |
 | Serve | Use bounded archive/display caches and indexed article lookups. Ordinary page reads do not start image-search work. Search and old permalinks can reach the permanent archive beyond the homepage window. |
 | Review for ads | An authenticated person can separately approve a specific article language/version for advertising. Automatic processing never creates human approval. |
 
-Core implementation: `app.py` handles ingestion, persistence, rendering and administration; `image_sources.py` isolates Openverse validation; `editorial_review.py` handles review records/version matching; `public_api_v1.py` registers the additive public/mobile API.
+Core implementation: `app.py` handles ingestion, persistence, rendering and administration; `news_sources.py` records source observations; `image_sources.py` validates licensed images; `newsroom_operations.py` owns durable leases, run history and admin protections; `newsroom_backup.py` provides bounded application snapshots and empty-database recovery; `editorial_review.py` handles review records/version matching; `public_api_v1.py` registers the additive public/mobile API.
 
 ### Language, content and source rights
 
@@ -49,6 +49,8 @@ Publisher access is controlled by the source policy. Listing a publisher does no
 
 The queue, cooldown state, review decisions, articles and cached image bytes live in PostgreSQL/Supabase. Local `/tmp` snapshots and process memory are disposable performance caches. Cache size and freshness limits are not archive-retention limits. The homepage uses bounded category/language slices (default 60 rows per category/language), so the number currently shown is not the total number retained in the archive.
 
+News and image background jobs share a PostgreSQL row lease, with ownership checked in the same transaction as their writes. Expired owners cannot revive their lease or overwrite the new owner's queue. Source failures/cooldowns and the latest 120 operation runs survive restarts. The protected monitor distinguishes queue age, source yield, stage results and per-provider image failures; missing historical admission times remain unknown.
+
 ## Gemini and the six keys
 
 The configuration reads `GEMINI_API_KEY`, numbered `GEMINI_API_KEY_1` through `GEMINI_API_KEY_6`, and supported legacy aliases; repeated values are deduplicated. Six configured keys are fallback credentials, not six concurrent agents, six models or six guaranteed quota pools.
@@ -69,7 +71,7 @@ A candidate needs item-level reuse evidence, metadata relevance, image decoding 
 
 Verified immutable local images are retained during transient provider/reviewer failures or a skipped lookup budget. An explicit unsafe/off-topic verdict removes the image from the article's display. Cooperative operation deadlines bound searching, review and generation; worker copies prevent a late result from changing an article after its task ended. Image failures do not undo a saved article.
 
-The automatic generation budget defaults to one attempt slot per refresh and four generated images per day. A generated image must also pass review and is labelled as an illustration, not as a photograph of the event. When no verified asset is available, the site serves its own topic/title SVG art. Image rights, photographer attribution and contextual restrictions still need real editorial judgment; automated checks are not legal clearance.
+`GEMINI_IMAGE_GENERATION_ENABLED` and `ADMIN_GEMINI_IMAGE_GENERATION_ENABLED` both default to `false`; keep both disabled in Render. Existing generated-image bytes and their disclosure remain available, along with text assistance and visual review. New catalogue photos retain a separate `rights_record` and are labelled as reference imagery, with source, licence and modification disclosure. Openverse results require confirmation from the original Flickr or Commons record before caching. When no verified asset is available, the site serves its own topic/title SVG art. Image rights, photographer attribution and contextual restrictions still need real editorial judgment; automated checks are not legal clearance. See [the image operating guide](docs/IMAGES_AR.md).
 
 ### Current resource limits
 
@@ -129,6 +131,7 @@ An independently configured scheduler can instead run `python trigger_news_refre
 | `/admin/articles` / `/admin/audit` | Protected archive editing and read-only audit |
 | `/admin/editorial-review` | Protected explicit human review and advertising readiness |
 | `/admin/monitor` / `/admin/sources` | Protected runtime/source/image controls |
+| `/admin/backup` | Protected, CSRF-checked download of a complete bounded application-data snapshot |
 | `/healthz` / `/api/news-status` | Process/commit health and nonsecret cached runtime status |
 | `/robots.txt`, `/sitemap.xml`, `/news-sitemap.xml`, `/ads.txt` | Crawlers, search and seller verification |
 | `/media/catalogued/<id>`, `/media/generated/<id>`, `/media/editorial.svg` | Persistent approved images and local artwork |
@@ -145,5 +148,9 @@ NEWS_AUTO_FETCH=false NEWS_SCHEDULER_ENABLED=false python -m unittest discover -
 ```
 
 Provide local database credentials only for the integration work that needs them. Keep test caches isolated when running multiple suites in parallel. The privacy regression includes executable Node tests of consent behavior, not only markup checks.
+
+CI also uses a disposable PostgreSQL 17 service through `NABD_TEST_DATABASE_URL`. Real database tests require loopback and a dedicated test database; the operations tests require the name `nabd_test`, and backup tests create/drop their own disposable databases using a test role with `CREATEDB`. These tests are skipped when the explicit test variable is absent. Never point it at production.
+
+The backup command and recovery procedure are documented in [the operations guide](docs/OPERATIONS_AR.md). Downloads cover `public.world_pulse_*` data, including stored image bytes, but not provider account settings, deployment secrets or external Storage objects. Manual export does not configure recurring off-site backups. Restore requires an isolated, initialized empty application database and does not overwrite the live archive.
 
 Unit tests verify controlled behavior and regressions. They do not prove that the live database is reachable, individual images are legally cleared, a remote model has quota, the correct commit is deployed, or Google has approved the site. Verify those through the protected monitor, safe logs, actual account state and deployed route checks; record the observed results separately.

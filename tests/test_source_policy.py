@@ -1556,8 +1556,8 @@ class SourcePolicyTests(unittest.TestCase):
             with patch.object(world_pulse, "_search_commons_image", return_value={}):
                 with patch.object(world_pulse, "_search_openverse_image", return_value=openverse_result) as openverse:
                     with patch.object(world_pulse, "_search_loc_open_access_image", side_effect=AssertionError("Openverse result should win")):
-                        with patch.object(world_pulse, "_search_nasa_image", side_effect=AssertionError("Openverse result should win")):
-                            with patch.object(world_pulse, "_search_approved_presskit_image", side_effect=AssertionError("Openverse result should win")):
+                        with patch.object(world_pulse, "_search_nasa_image", return_value={}):
+                            with patch.object(world_pulse, "_search_approved_presskit_image", return_value={}):
                                 result = world_pulse._search_any_reusable_image("NASA Artemis lunar rocket launch", "en", "science")
         self.assertEqual(result, openverse_result)
         openverse.assert_called_once()
@@ -1595,6 +1595,8 @@ class SourcePolicyTests(unittest.TestCase):
         good = {
             "image_url": "/media/catalogued/" + "a" * 40,
             "image_source": "openverse_licensed",
+            "image_credit": "Example photographer",
+            "image_provider_url": "https://www.flickr.com/photos/example/123456/",
             "image_license_url": "https://creativecommons.org/licenses/by/4.0/",
             "image_safety_reviewed": True,
         }

@@ -312,7 +312,7 @@
                 </a>
                 <div class="flex flex-1 flex-col p-5 sm:p-6">
                   {% if story.image_source != 'category' and story.image_credit %}
-                    <p class="mb-2 text-[10px] leading-5 text-slate-400">{{ ui.photo_credit }}:
+                    <p class="mb-2 text-[10px] leading-5 text-slate-400">{% if story.image_context_label %}<span class="block">{{ 'صورة مرجعية للموضوع' if lang == 'ar' else 'Subject reference image' }}</span>{% endif %}{{ ui.photo_credit }}:
                       {% if story.image_credit_url %}<a href="{{ story.image_credit_url }}" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2">{{ story.image_credit }}</a>{% else %}{{ story.image_credit }}{% endif %}
                       {% if story.image_license_name %} · {{ story.image_license_name }}{% endif %}{% if story.image_license_url %} · <a href="{{ story.image_license_url }}" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2">{{ ui.photo_license }}</a>{% endif %}
                       {% if story.image_provider_name and story.image_provider_url %} · <a href="{{ story.image_provider_url }}" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2">{{ story.image_provider_name }}</a>{% endif %}
@@ -403,10 +403,12 @@
         </div>
         {% if article.image_credit %}
           <div class="border-b border-slate-100 px-6 py-3 text-[11px] leading-5 text-slate-400 sm:px-9 lg:px-12">
+            {% if article.image_context_label %}<span class="block font-semibold text-slate-600">{{ article.image_context_label }}</span>{% endif %}
             {{ ui.photo_credit }}:
             {% if article.image_credit_url %}<a href="{{ article.image_credit_url }}" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2">{{ article.image_credit }}</a>{% else %}{{ article.image_credit }}{% endif %}
             {% if article.image_license_name %} · {{ article.image_license_name }}{% endif %}{% if article.image_license_url %} · <a href="{{ article.image_license_url }}" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2">{{ ui.photo_license }}</a>{% endif %}
             {% if article.image_provider_name and article.image_provider_url %} · <a href="{{ article.image_provider_url }}" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2">{{ article.image_provider_name }}</a>{% endif %}
+            {% if article.image_edit_note %}<span class="block">{{ article.image_edit_note }}</span>{% endif %}
           </div>
         {% endif %}
 
@@ -529,7 +531,7 @@
                 </a>
                 {% if story.image_credit %}
                   <p class="{{ 'mr-28' if lang == 'ar' else 'ml-28' }} -mt-3 text-[10px] leading-4 text-slate-400">
-                    {{ ui.photo_credit }}:
+                    {% if story.image_context_label %}<span class="block">{{ 'صورة مرجعية للموضوع' if lang == 'ar' else 'Subject reference image' }}</span>{% endif %}{{ ui.photo_credit }}:
                     {% if story.image_credit_url %}<a href="{{ story.image_credit_url }}" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2">{{ story.image_credit }}</a>{% else %}{{ story.image_credit }}{% endif %}
                     {% if story.image_license_name %} · {{ story.image_license_name }}{% endif %}{% if story.image_license_url %} · <a href="{{ story.image_license_url }}" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2">{{ ui.photo_license }}</a>{% endif %}
                     {% if story.image_provider_name and story.image_provider_url %} · <a href="{{ story.image_provider_url }}" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2">{{ story.image_provider_name }}</a>{% endif %}

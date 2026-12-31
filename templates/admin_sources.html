@@ -11,7 +11,7 @@
     .item-main{min-width:220px;flex:1}.item-title{font-weight:750}.tiny{font-size:.8rem;color:#64748b;direction:ltr;text-align:right;unicode-bidi:plaintext}
     button{border:0;border-radius:9px;padding:9px 13px;background:#d73545;color:#fff;font-weight:750;cursor:pointer}button.off{background:#e9eef5;color:#26354c}button:disabled{background:#f1f5f9;color:#9a3412;cursor:not-allowed}
     .tag{display:inline-block;padding:4px 9px;margin-top:5px;border-radius:100px;background:#fff4e5;color:#9a3412;font-size:.75rem}.ok{background:#eaf9f0;color:#166534}.notice{padding:12px 14px;border-radius:10px;background:#eaf9f0;color:#166534;line-height:1.8}
-    .image{width:150px;height:84px;object-fit:cover;border-radius:9px;background:#edf1f6}.top{display:flex;align-items:center;justify-content:space-between;gap:15px;flex-wrap:wrap}
+    .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-top:10px}.metric{padding:10px;border:1px solid #dfe6ef;border-radius:10px;line-height:1.8;font-size:.83rem}.metric time{direction:ltr;unicode-bidi:plaintext;display:inline-block}.image{width:150px;height:84px;object-fit:cover;border-radius:9px;background:#edf1f6}.top{display:flex;align-items:center;justify-content:space-between;gap:15px;flex-wrap:wrap}
   </style>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/admin-studio.css') }}">
 </head>
@@ -24,25 +24,57 @@
     <form method="post" action="{{ url_for('admin_logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="off" type="submit">تسجيل الخروج</button></form></div>
   </div>
   {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
-  <section class="card"><h2>مصادر الأخبار حسب القسم واللغة</h2><p class="muted">المصادر التي تحتاج إذناً لا تُجلب حتى تراجع شروطها وتضيف الموافقة المناسبة إلى إعداد الخادم. إيقاف المصدر يمنع جلب أخبار جديدة منه.</p>
+  <section class="card"><h2>مصادر الأخبار حسب القسم واللغة</h2>
+    <p class="muted">وجود المصدر في الكتالوج، وتفعيل مفتاحه، وأهلية مادته للنشر حالات مستقلة. يبدأ الجلب بالتغذيات المباشرة، وتغطي المصادر الاحتياطية النقص مع فحص دوري للتنوع. «أساسي» و«احتياطي» ترتيب تشغيل أولي، وليس إثباتًا لحقوق إعادة النشر. مصادر العنوان والرابط محفوظة في الكتالوج ولا تُطلب ضمن مسار النشر الآلي. إيقاف الجلب لا يحذف الأخبار السابقة.</p>
+    {% set batch = source_operations.get('last_batch', {}) %}
+    {% if batch %}<div class="metrics" aria-label="آخر دورة اكتشاف">
+      <div class="metric">مهام الاكتشاف: <strong>{{ batch.get('tasks', 0) }}</strong> · الاحتياطية: {{ batch.get('reserve_tasks', 0) }}<br>طلبات الشبكة المسجلة: {{ batch.get('network_requests', 0) }}</div>
+      <div class="metric">مرشحون بعد التنظيف: {{ batch.get('candidates', 0) }}<br>مواد مؤهلة في مجموعة الاختيار: {{ batch.get('eligible', 0) }}</div>
+      <div class="metric">مدة الدورة: {{ (batch.get('elapsed_ms', 0) / 1000)|round(1) }} ثانية<br>مهام لم تكتمل عند المهلة: {{ batch.get('pending', 0) }}</div>
+    </div>{% endif %}
+    <p class="muted">آخر حفظ لسجل المصادر: <time dir="ltr">{{ source_operations.get('persisted_at_local') or 'لم يُحفظ سجل بعد' }}</time>. الأوقات بتوقيت {{ source_operations.get('timezone', 'Asia/Amman') }}. نجاح طلب Google يصف خدمة الاكتشاف ولا يثبت سلامة موقع الناشر أو وجود إذن لإعادة استخدام المحتوى.</p>
     {% for item in controls if item.type == 'news' %}
-    <div class="item"><div class="item-main"><div class="item-title">{{ item.category_label }} · {{ item.language_label }} · {{ item.name }}</div><div class="tiny">{{ item.key }}</div>
-      {% if item.license_required %}<span class="tag">محجوب حتى مراجعة الترخيص أو الإذن</span>{% elif item.enabled %}<span class="tag ok">مفعّل</span>{% else %}<span class="tag">معطّل</span>{% endif %}
+    <div class="item"><div class="item-main"><div class="item-title">{{ item.category_label }} · {{ item.language_label }} · {{ item.name }}</div>
+      <span class="tag ok">مسجل في الكتالوج</span>
+      <span class="tag {{ 'ok' if item.enabled else '' }}">{{ 'المفتاح مفعّل' if item.enabled else 'المفتاح موقوف' }}</span>
+      {% if item.headline_only %}<span class="tag">عنوان ورابط فقط — خارج الجلب الآلي</span>
+      {% elif item.license_required %}<span class="tag">النشر مقيّد حتى مراجعة الحقوق</span>
+      {% elif item.fetch_enabled %}<span class="tag ok">مفعّل للجلب وفحص المادة</span>
+      {% else %}<span class="tag">الجلب متوقف</span>{% endif %}
+      {% if item.role == 'primary' %}<span class="tag ok">أساسي</span>{% elif item.role == 'reserve' %}<span class="tag">احتياطي حسب النقص والتنوع</span>{% endif %}
+      {% set metrics = item.metrics %}
+      <details><summary class="muted">نتائج المصدر وأسباب التأجيل أو الرفض</summary>
+        <p class="muted">دخل الطابور: {{ metrics.get('queued_total', 0) }} · نُشر بمحتوى مؤهل: {{ metrics.get('published_total', 0) }}<br>آخر نشر مؤهل: <time dir="ltr">{{ metrics.get('last_published_at_local') or 'لم يسجل بعد' }}</time></p>
+        {% for reason, count in metrics.get('pipeline_rejections', {}).items() %}<span class="tag">استبعاد أثناء الفرز: {{ rejection_labels.get(reason, reason) }} — {{ count }}</span>{% endfor %}
+        <div class="metrics">
+          {% for transport, result in metrics.get('transports', {}).items() %}
+          <div class="metric"><strong>{{ 'RSS مباشر' if transport == 'rss' else 'اكتشاف Google' }}</strong><br>
+            الحالة: {{ source_status_labels.get(result.get('last_result'), 'لم يُفحص بعد') }}<br>
+            آخر طلب: <time>{{ result.get('last_attempt_at_local') or '—' }}</time><br>
+            {% if result.get('last_http_status') %}HTTP: {{ result.get('last_http_status') }} · {% endif %}المدة: {{ result.get('last_elapsed_ms', 0) }} ms<br>
+            مواد مقبولة أوليًا: {{ result.get('last_accepted', 0) }} · مقتطفات مؤهلة وحديثة: {{ result.get('last_eligible', 0) }}<br>
+            طلبات مسجلة: {{ result.get('requests_total', 0) }} · طلبات فاشلة: {{ result.get('failures_total', 0) }}
+            {% if result.get('cooldown_until') %}<br>إعادة المحاولة بعد: <time>{{ result.get('cooldown_until_local') }}</time>{% endif %}
+            {% for reason, count in result.get('last_rejected', {}).items() %}<br>{{ rejection_labels.get(reason, reason) }}: {{ count }}{% endfor %}
+          </div>
+          {% else %}<p class="muted">لا توجد قياسات محفوظة لهذا المصدر بعد. هذا لا يعني نجاحه أو فشله.</p>{% endfor %}
+        </div>
+      </details>
     </div>
     <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="toggle"><input type="hidden" name="control_key" value="{{ item.key }}"><input type="hidden" name="enabled" value="{{ 'false' if item.enabled else 'true' }}">
-      <button type="submit" {% if item.license_required %}disabled title="يلزم إذن مناسب أولاً"{% endif %} class="{{ 'off' if item.enabled else '' }}">{{ 'تعطيل المصدر' if item.enabled else 'تفعيل المصدر' }}</button>
+      <button type="submit" {% if item.license_required and not item.enabled %}disabled title="يلزم إذن مناسب أولاً"{% endif %} class="{{ 'off' if item.enabled else '' }}">{{ 'إيقاف مفتاح المصدر' if item.enabled else 'تفعيل مفتاح المصدر' }}</button>
     </form></div>
     {% endfor %}
   </section>
-  <section class="card"><h2>مزودو الصور</h2><p class="muted">صور Google News لا تُعتبر مجانية الاستخدام. يبحث الموقع أولاً في المصادر المفتوحة والأرشيفات ذات بيانات الحقوق الواضحة، ثم يجرب Pexels وUnsplash عند ضبط مفاتيح API. إذا لم توجد صورة مناسبة، يظهر رسم تحريري محلي مميز بدلاً من صورة خبر عشوائية. راجع اسم المصوّر والرابط والترخيص المعروضين بجانب الصورة.</p>
+  <section class="card"><h2>مزودو الصور</h2><p class="muted">صور الناشر وصور Google News لا تُعتبر مجانية الاستخدام. يبحث الموقع في مصادر مناسبة لموضوع الخبر مع توثيق حقوق كل صورة وفحص محتواها. Pexels وUnsplash معطّلان. إذا لم توجد صورة مؤهلة، يظهر الرسم التحريري المحلي. راجع اسم المصوّر وصفحة الأصل والترخيص ووسم الصورة المرجعية المعروض بجانبها.</p>
     {% for item in controls if item.type == 'image' %}
     <div class="item"><div class="item-main"><div class="item-title">{{ item.name }}</div><div class="tiny">{{ item.key }}</div>
-      {% if not item.configured %}<span class="tag">مفتاح API غير مضبوط؛ لن يعمل هذا المزود بعد</span>{% elif item.enabled %}<span class="tag ok">مفعّل</span>{% else %}<span class="tag">معطّل</span>{% endif %}
-    </div><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="toggle"><input type="hidden" name="control_key" value="{{ item.key }}"><input type="hidden" name="enabled" value="{{ 'false' if item.enabled else 'true' }}"><button type="submit" class="{{ 'off' if item.enabled else '' }}">{{ 'تعطيل المزود' if item.enabled else 'تفعيل المزود' }}</button></form></div>
+      {% if item.configuration_note %}<span class="tag">{{ item.configuration_note }}</span>{% elif not item.configured %}<span class="tag">المزود غير جاهز أو معطل من إعدادات التشغيل</span>{% elif item.enabled %}<span class="tag ok">مفعّل</span>{% else %}<span class="tag">معطّل</span>{% endif %}
+    </div><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="toggle"><input type="hidden" name="control_key" value="{{ item.key }}"><input type="hidden" name="enabled" value="{{ 'false' if item.enabled else 'true' }}"><button type="submit" {% if item.generation_paused %}disabled title="توليد الصور الجديدة معطّل في إعدادات الخدمة"{% endif %} class="{{ 'off' if item.enabled else '' }}">{{ 'التوليد معطّل' if item.generation_paused else ('تعطيل المزود' if item.enabled else 'تفعيل المزود') }}</button></form></div>
     {% endfor %}
   </section>
-  <section class="card"><h2>الصور المنشورة — مراجعة الترخيص والإسناد</h2><p class="muted">زر التحديث يمسح ذاكرة العرض المؤقتة داخل العامل الحالي، ويتجاوز مهلة إعادة استخدام الصورة. يبدأ بالأخبار التي لا تملك صورة محفوظة أو التي مضى أطول وقت على فحصها، حتى 12 خبراً في كل دفعة. بيانات الأخبار وحقوق الصور تبقى محفوظة دائماً في Supabase؛ لا تُحذف البيانات الدائمة. إذا لم يظهر بديل مناسب، تبقى الصورة الحالية. إذا كان تحديث الأخبار يعمل، تنتظر مهمة الصور انتهاءه بدل إلغاء البحث. تعمل العملية في الخلفية.</p>
-    <form method="post" style="margin:12px 0 18px"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="refresh_images"><button type="submit">مسح الذاكرة المؤقتة وإعادة بحث صور حتى 12 خبراً</button></form>
+  <section class="card"><h2>الصور المنشورة — مراجعة الترخيص والإسناد</h2><p class="muted">زر التحديث يمسح ذاكرة العرض المؤقتة داخل العامل الحالي، ويتجاوز مهلة إعادة استخدام الصورة. يبدأ بالأخبار التي لا تملك صورة محفوظة أو التي مضى أطول وقت على فحصها، ضمن حد الدفعة المضبوط في إعدادات التشغيل. بيانات الأخبار وحقوق الصور تبقى محفوظة دائماً في Supabase؛ لا تُحذف البيانات الدائمة. إذا لم يظهر بديل مناسب، تبقى الصورة الموثقة الحالية. إذا كانت غرفة الأخبار مشغولة، أعد طلب تحديث الصور بعد انتهاء المهمة؛ لا يضمن الطلب المرفوض إعادة تشغيل تلقائية. عند الحصول على حجز التشغيل تعمل العملية في الخلفية.</p>
+    <form method="post" style="margin:12px 0 18px"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="refresh_images"><button type="submit">إعادة البحث عن الصور ضمن حد الدفعة</button></form>
     {% for image in images %}<div class="item"><div class="item-main"><div class="item-title">{{ image.title_ar or image.title_en or image.slug }}</div><div class="muted">{{ image.source_name }} · {{ image.image_provider_display or image.image_source }}</div><div class="muted">التصنيف: {{ image.image_license_display or image.image_license_url or 'غير متوفرة' }}</div><div><span class="tag {{ 'ok' if image.image_license_status == 'licensed' else '' }}">{{ 'ترخيص موثّق' if image.image_license_status == 'licensed' else 'بحاجة إلى مراجعة — لا تعرض للعامة' }}</span></div>{% if image.image_credit %}<div class="muted">صاحب الصورة: {{ image.image_credit }}</div>{% endif %}</div>
       {% if image.image_url %}<img class="image" src="{{ image.image_url }}" alt="">{% endif %}
       <form method="post" onsubmit="return confirm('هل تريد إزالة هذه الصورة؟');"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="action" value="hide_image"><input type="hidden" name="slug" value="{{ image.slug }}"><button type="submit">إزالة الصورة</button></form></div>
