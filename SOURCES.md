@@ -37,7 +37,7 @@ The Arabic edition displays Arabic-origin stories and the English edition displa
 - English: `lithub.com`, `artsy.net`, `theguardian.com`, `newyorker.com`
 
 ### 8. World news
-- Arabic: `bbc.com`, `france24.com`, `dw.com`, `aawsat.com`
+- Arabic: `bbc.com`, `france24.com`, `dw.com`, `aawsat.com`, `skynewsarabia.com`
 - English: `bbc.com`, `euronews.com`, `apnews.com`, `cnn.com`
 
 A domain being listed means that the system may discover its eligible headlines in the section above; it does not guarantee that a publisher offers an RSS result, that a result is new, or that every form of republication is permitted. Each item still passes language, source-host, duplicate, category, and rights checks.

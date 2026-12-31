@@ -422,7 +422,7 @@ CATEGORY_SOURCE_DOMAINS = {
         "en": ["lithub.com", "artsy.net", "theguardian.com", "newyorker.com"],
     },
     "world": {
-        "ar": ["bbc.com", "france24.com", "dw.com", "aawsat.com"],
+        "ar": ["bbc.com", "france24.com", "dw.com", "aawsat.com", "skynewsarabia.com"],
         "en": ["bbc.com", "euronews.com", "apnews.com", "cnn.com"],
     },
 }
@@ -525,6 +525,10 @@ CATEGORY_MATCH_TERMS = {
     ],
     "culture": [
         "ثقافة", "ثقافي", "أدب", "أدبي", "كتاب", "رواية", "فيلم", "سينما", "مسرح", "موسيقى", "فنون", "فن", "معرض", "متحف", "مهرجان", "شاعر", "قصيدة", "culture", "literary", "literature", "book", "novel", "film", "movie", "cinema", "theatre", "theater", "music", "arts", "art exhibition", "museum", "festival", "poet", "fiction",
+    ],
+    "world": [
+        # Specific disaster phrases avoid treating a market collapse as world news.
+        "انهيار جليدي", "كارثة طبيعية", "snow avalanche", "natural disaster",
     ],
 }
 

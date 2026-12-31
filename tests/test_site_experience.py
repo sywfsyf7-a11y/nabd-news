@@ -220,7 +220,7 @@ class SiteExperienceTests(unittest.TestCase):
                 "en": {"lithub.com", "artsy.net", "theguardian.com", "newyorker.com"},
             },
             "world": {
-                "ar": {"bbc.com", "france24.com", "dw.com", "aawsat.com"},
+                "ar": {"bbc.com", "france24.com", "dw.com", "aawsat.com", "skynewsarabia.com"},
                 "en": {"bbc.com", "euronews.com", "apnews.com", "cnn.com"},
             },
         }

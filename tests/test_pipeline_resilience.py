@@ -214,6 +214,39 @@ class SourceClassificationTests(unittest.TestCase):
     def setUp(self):
         public_api_v1.invalidate_public_api_cache()
 
+    def test_sky_news_avalanche_report_uses_world_category(self):
+        # Exact title observed on the deployed story, originally filed as politics.
+        title = "انهيار جليدي يدفن قرية في كشمير ويخلف عشرات الضحايا"
+        self.assertEqual(news._classify_story(title, "", "politics", "skynewsarabia.com"), "world")
+        article = {
+            "slug": "story-7b7605acf84846558b", "title_ar": title, "summary_ar": "",
+            "original_language": "ar", "source_name": "Sky News Arabia",
+        }
+        for stored_category in ("politics", "world"):
+            for domain in ("skynewsarabia.com", ""):
+                with self.subTest(stored_category=stored_category, domain=domain):
+                    row = {**article, "category": stored_category, "source_domain": domain}
+                    self.assertEqual(news._display_category(row, "ar"), "world")
+
+    def test_market_declines_do_not_match_natural_disaster_phrases(self):
+        for title in (
+            "انهيار السوق مع تراجع الأسهم وخسائر المستثمرين",
+            "تراجع الأسهم بعد إعلان نتائج الشركات",
+            "انهيار سعر السهم بعد إعلان خسائر الشركة",
+        ):
+            with self.subTest(title=title):
+                row = {
+                    "title_ar": title, "summary_ar": "", "original_language": "ar",
+                    "source_domain": "skynewsarabia.com", "category": "economy",
+                }
+                self.assertEqual(news._display_category(row, "ar"), "economy")
+        for title in ("Stock market collapse follows declining shares", "Shares fall as companies report earnings"):
+            with self.subTest(title=title):
+                self.assertEqual(news._classify_story(title, "", "economy"), "economy")
+        for title in ("كارثة طبيعية تتسبب في إخلاء قرية", "Snow avalanche buries a mountain village", "Natural disaster forces village evacuations"):
+            with self.subTest(title=title):
+                self.assertEqual(news._classify_story(title, "", "politics"), "world")
+
     def test_sky_news_business_report_keeps_economy_category_despite_president_subject(self):
         # Exact headline and summary observed in the deployed related-story list.
         # Classification already recognized the topic; the politics-only source
