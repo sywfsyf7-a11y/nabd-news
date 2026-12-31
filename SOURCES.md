@@ -8,6 +8,8 @@ The Arabic edition displays Arabic-origin stories and the English edition displa
 
 ## Curated publisher list
 
+The catalogue contains 57 distinct domains, 73 category/language memberships, and 19 direct RSS feeds. Sky News Arabia's verified `/sport/` and `/sports/` article paths provide a strong sports-category signal in ingestion and legacy display; this does not add a feed or change language and rights checks.
+
 ### 1. Politics
 - Arabic: `aljazeera.net`, `alarabiya.net`, `skynewsarabia.com`, `aawsat.com`, `alquds.co.uk`, `wam.ae`, `spa.gov.sa`
 - English: `bbc.com`, `reuters.com`, `apnews.com`, `politico.com`, `theguardian.com`
@@ -25,7 +27,7 @@ The Arabic edition displays Arabic-origin stories and the English edition displa
 - English: `ign.com`, `gamespot.com`, `polygon.com`, `eurogamer.net`, `kotaku.com`
 
 ### 5. Sports
-- Arabic: `filgoal.com`, `kooora.com`, `beinsports.com`, `yallakora.com`, `aawsat.com`
+- Arabic: `filgoal.com`, `kooora.com`, `beinsports.com`, `yallakora.com`, `aawsat.com`, `skynewsarabia.com`
 - English: `bbc.com`, `espn.com`, `skysports.com`, `theathletic.com`
 
 ### 6. Science and space

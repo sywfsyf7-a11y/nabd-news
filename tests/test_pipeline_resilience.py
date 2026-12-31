@@ -214,6 +214,100 @@ class SourceClassificationTests(unittest.TestCase):
     def setUp(self):
         public_api_v1.invalidate_public_api_cache()
 
+    def sky_sports_item(self):
+        return {
+            **candidate("story-7236bbb2746dd71e6a", "ar", "politics"),
+            "source_domain": "skynewsarabia.com", "source_name": "Sky News Arabia",
+            "source_url": "https://www.skynewsarabia.com/sport/1914929-الأهلي-المصري-يتعاقد-محمد-عبد-الناصر-لخمسة-مواسم",
+            "original_title": "الأهلي المصري يتعاقد مع محمد عبد الناصر لخمسة مواسم",
+        }
+
+    def test_sky_news_sports_path_corrects_weak_title_and_conflicting_excerpt(self):
+        row = news._base_article(self.sky_sports_item())
+        for host in ("skynewsarabia.com", "www.skynewsarabia.com"):
+            for path in ("sport", "sports"):
+                for recorded_domain in ("skynewsarabia.com", ""):
+                    with self.subTest(host=host, path=path, recorded_domain=recorded_domain):
+                        changed = {**row, "source_url": f"https://{host}/{path}/1914929-story",
+                                   "source_domain": recorded_domain, "source_name": "",
+                                   "summary_ar": "الحكومة والبرلمان والانتخابات والسياسة الدولية"}
+                        self.assertEqual(news._display_category(changed, "ar"), "sports")
+        self.assertEqual(news._display_category({**row, "source_url": "", "title_ar": "رياضة كرة القدم ومباريات الدوري"}, "ar"), "sports")
+
+    def test_sky_news_path_signal_rejects_lookalikes_wrong_hosts_and_language(self):
+        row = news._base_article(self.sky_sports_item())
+        urls = (
+            "https://www.skynewsarabia.com.evil.test/sport/1914929-story",
+            "https://notskynewsarabia.com/sports/1914929-story",
+            "https://skynewsarabia.com@evil.test/sport/1914929-story",
+            "https://other.example/sport/1914929-story",
+            "https://www.skynewsarabia.com/politics/story?next=/sport/1914929",
+            "https://www.skynewsarabia.com/sporting/story",
+            "ftp://www.skynewsarabia.com/sport/1914929-story",
+        )
+        for url in urls:
+            with self.subTest(url=url):
+                self.assertEqual(news._publisher_section_category(url, "skynewsarabia.com", "ar"), "")
+                self.assertEqual(news._display_category({**row, "source_url": url}, "ar"), "politics")
+        self.assertEqual(news._publisher_section_category(row["source_url"], "aawsat.com", "ar"), "")
+        self.assertEqual(news._publisher_section_category(row["source_url"], "skynewsarabia.com", "en"), "")
+        self.assertFalse(news._source_domain_for_category("sports", "en", "skynewsarabia.com"))
+
+    def test_sky_news_politics_path_keeps_political_report_in_politics(self):
+        row = news._base_article(self.sky_sports_item())
+        row.update(source_url="https://www.skynewsarabia.com/politics/1914930-report",
+                   title_ar="الحكومة تعلن إجراءات جديدة للانتخابات البرلمانية", summary_ar="")
+        self.assertEqual(news._display_category(row, "ar"), "politics")
+
+    def test_sky_news_mixed_rss_places_sport_path_in_sports_during_ingestion(self):
+        item = self.sky_sports_item()
+
+        def parse_feed(category, lang, group):
+            is_sky_feed = category == "politics" and lang == "ar" and group[:2] == (news.DIRECT_RSS_SENTINEL, "skynewsarabia.com")
+            return category, lang, [dict(item)] if is_sky_feed else []
+
+        with (
+            patch.object(news, "_prime_source_control_cache"),
+            patch.object(news, "_load_source_operations"),
+            patch.object(news, "_persist_source_operations"),
+            patch.object(news, "_control_enabled", return_value=True),
+            patch.object(news, "_parse_feed_task", side_effect=parse_feed),
+        ):
+            rows = news._collect_rss_articles()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["category"], "sports")
+        self.assertEqual(rows[0]["original_language"], "ar")
+        self.assertEqual(rows[0]["source_url"], item["source_url"])
+
+    def test_sky_news_sports_article_has_matching_html_and_api_category(self):
+        row = news._base_article(self.sky_sports_item())
+        row["summary_ar"] = "يستعرض هذا التقرير التجريبي تفاصيل الإعلان الوارد من المصدر والخطوات المرتبطة به ضمن الفترة المحددة."
+        row["content_ar"] = AR_EXCERPT
+        client = news.app.test_client()
+        with (
+            patch.dict(news._DISPLAY_STORIES_CACHE, {}, clear=True),
+            patch.object(news, "_read_shared_display_cache", return_value=None),
+            patch.object(news, "_db_fetch_article_by_slug", return_value=row),
+            patch.object(news, "_db_fetch_related_articles", return_value=[]),
+            patch.object(news, "_db_fetch_all", return_value=[row]),
+        ):
+            html_response = client.get(f"/article/{row['slug']}?lang=ar")
+            api_response = client.get(f"/api/v1/articles/{row['slug']}?lang=ar")
+            sports_response = client.get("/api/v1/articles?lang=ar&category=sports")
+            english_response = client.get(f"/api/v1/articles/{row['slug']}?lang=en")
+        self.assertEqual(html_response.status_code, 200)
+        self.assertRegex(
+            html_response.get_data(as_text=True),
+            r'<a href="[^"]*category=sports[^"]*" class="inline-flex rounded-full bg-white[^"]*">'
+            + news.CATEGORY_NAMES["sports"]["ar"] + r"</a>",
+        )
+        self.assertEqual(api_response.status_code, 200)
+        self.assertEqual(api_response.get_json()["category_slug"], "sports")
+        self.assertEqual(api_response.get_json()["category_label"], news.CATEGORY_NAMES["sports"]["ar"])
+        self.assertEqual([entry["slug"] for entry in sports_response.get_json()["items"]], [row["slug"]])
+        self.assertEqual(english_response.status_code, 404)
+        self.assertEqual(row["category"], "politics", "Display correction must not overwrite the archived row")
+
     def test_sky_news_avalanche_report_uses_world_category(self):
         # Exact title observed on the deployed story, originally filed as politics.
         title = "انهيار جليدي يدفن قرية في كشمير ويخلف عشرات الضحايا"

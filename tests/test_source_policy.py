@@ -1033,7 +1033,10 @@ class SourcePolicyTests(unittest.TestCase):
     def test_curated_publisher_catalog_is_bounded_and_language_scoped(self):
         catalog = world_pulse.CATEGORY_SOURCE_DOMAINS
         entry_count = sum(len(domains) for langs in catalog.values() for domains in langs.values())
-        self.assertEqual(entry_count, 72)
+        self.assertEqual(entry_count, 73)
+        self.assertEqual(len({domain for langs in catalog.values() for domains in langs.values() for domain in domains}), 57)
+        self.assertEqual(len(world_pulse.DIRECT_RSS_FEEDS), 19)
+        self.assertIn("skynewsarabia.com", catalog["sports"]["ar"])
         self.assertIn("skynewsarabia.com", catalog["economy"]["ar"])
         self.assertIn("skynewsarabia.com", catalog["world"]["ar"])
         self.assertIn("reuters.com", catalog["politics"]["en"])

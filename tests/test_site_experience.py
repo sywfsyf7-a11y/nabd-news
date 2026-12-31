@@ -208,7 +208,7 @@ class SiteExperienceTests(unittest.TestCase):
                 "en": {"ign.com", "gamespot.com", "polygon.com", "eurogamer.net", "kotaku.com"},
             },
             "sports": {
-                "ar": {"filgoal.com", "kooora.com", "beinsports.com", "yallakora.com", "aawsat.com"},
+                "ar": {"filgoal.com", "kooora.com", "beinsports.com", "yallakora.com", "aawsat.com", "skynewsarabia.com"},
                 "en": {"bbc.com", "espn.com", "skysports.com", "theathletic.com"},
             },
             "science": {
