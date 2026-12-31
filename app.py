@@ -24,6 +24,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
+from contextvars import copy_context
 from datetime import date, datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 from email.message import EmailMessage
@@ -41,7 +42,7 @@ import feedparser
 from news_sources import SourceObservations, STATE_KEY as SOURCE_OBSERVATIONS_STATE_KEY, RESULT_LABELS_AR, REJECTION_LABELS_AR
 from image_sources import openverse_license_url_ok as _openverse_license_url_ok
 from image_sources import search_openverse_image as _search_openverse_provider
-from image_sources import ImageProviderHealth, image_topic_flags, photographic_subject_query, canonical_cc_license, origin_page_confirms_license
+from image_sources import ImageProviderHealth, ImageLookupDiagnostics, IMAGE_LOOKUP_DIAGNOSTICS, image_topic_flags, photographic_subject_query, canonical_cc_license, origin_page_confirms_license
 from editorial_review import (
     REVIEW_SCHEMA_SQL, REVIEW_MESSAGES_AR,
     content_fingerprint as _editorial_review_fingerprint,
@@ -429,7 +430,7 @@ CATEGORY_SOURCE_DOMAINS = {
         "en": ["ign.com", "gamespot.com", "polygon.com", "eurogamer.net", "kotaku.com"],
     },
     "sports": {
-        "ar": ["filgoal.com", "kooora.com", "beinsports.com", "yallakora.com", "aawsat.com"],
+        "ar": ["filgoal.com", "kooora.com", "beinsports.com", "yallakora.com", "aawsat.com", "skynewsarabia.com"],
         "en": ["bbc.com", "espn.com", "skysports.com", "theathletic.com"],
     },
     "science": {
@@ -715,6 +716,27 @@ def _infer_source_domain_from_name(category: str, lang: str, source_name: str) -
             return domain
     return ""
 
+def _publisher_section_category(source_url: str, source_domain: str, lang: str) -> str:
+    """Use Sky News Arabia's verified sports path without widening publisher/language policy."""
+    recorded_host = str(source_domain or "").strip().casefold().rstrip(".").removeprefix("www.")
+    if recorded_host and recorded_host != "skynewsarabia.com":
+        return ""
+    try:
+        parsed = urlparse(str(source_url or ""))
+        host = (parsed.hostname or "").casefold().rstrip(".").removeprefix("www.")
+    except ValueError:
+        return ""
+    if (
+        host != "skynewsarabia.com"
+        or parsed.scheme.casefold() not in {"http", "https"}
+        or parsed.username is not None or parsed.password is not None
+        or not parsed.path.startswith(("/sport/", "/sports/"))
+        or not _source_domain_for_category("sports", lang, host)
+    ):
+        return ""
+    return "sports"
+
+
 def _display_category(row: dict[str, Any], lang: str) -> str:
     """Correct category using the publisher's original-language allowlist."""
     current = str(row.get("category") or "world")
@@ -728,6 +750,9 @@ def _display_category(row: dict[str, Any], lang: str) -> str:
     host = str(row.get("source_domain") or "").casefold().removeprefix("www.")
     if not host:
         host = _infer_source_domain_from_name(current, source_lang, str(row.get("source_name") or ""))
+    section_category = _publisher_section_category(row.get("source_url", ""), host, source_lang)
+    if section_category:
+        return section_category
     # If this publisher is only allowlisted in the section already recorded on the row,
     # classify nothing: even a keyword-based classification cannot move it to another
     # allowed section, so running every category regex is redundant work on cold builds.
@@ -4143,7 +4168,7 @@ def _search_met_open_access_image(title: str, lang: str = "en", category: str = 
 
         best: tuple[float, dict[str, Any]] | None = None
         pool = ThreadPoolExecutor(max_workers=min(3, len(object_ids)))
-        futures = [pool.submit(read_object, object_id) for object_id in object_ids]
+        futures = [pool.submit(copy_context().run, read_object, object_id) for object_id in object_ids]
         try:
             for future in as_completed(futures, timeout=IMAGE_SEARCH_TIMEOUT_SECONDS):
                 item = future.result()
@@ -4183,7 +4208,9 @@ def _search_met_open_access_image(title: str, lang: str = "en", category: str = 
                 if best is None or score > best[0]:
                     best = (score, result)
         except FuturesTimeoutError:
-            pass
+            trace = IMAGE_LOOKUP_DIAGNOSTICS.get()
+            if trace is not None:
+                trace.unavailable("met_open_access", "timeout")
         finally:
             for future in futures:
                 if not future.done():
@@ -5461,14 +5488,25 @@ def _search_image_provider_group(
     deadline: float | None = None,
 ) -> dict[str, Any]:
     """Search a small group concurrently and choose the best topic-match score."""
-    active = [(key, finder) for key, finder in finders
-              if _control_enabled(key, True) and not _IMAGE_PROVIDER_HEALTH.cooling_down(key.removeprefix("image:"))]
+    trace = IMAGE_LOOKUP_DIAGNOSTICS.get()
+    active = []
+    for key, finder in finders:
+        if not _control_enabled(key, True):
+            continue
+        reason = _IMAGE_PROVIDER_HEALTH.cooldown_reason(key.removeprefix("image:"))
+        if reason:
+            if trace is not None:
+                trace.unavailable(key.removeprefix("image:"), reason)
+            continue
+        active.append((key, finder))
     if not active:
         return {}
     timeout = IMAGE_PROVIDER_GROUP_TIMEOUT_SECONDS
     if deadline is not None:
         timeout = min(timeout, max(0.0, deadline - time.monotonic()))
     if timeout < 0.1:
+        if trace is not None:
+            trace.deadline()
         return {}
 
     def measured_lookup(key: str, finder: Any) -> dict[str, Any]:
@@ -5478,7 +5516,7 @@ def _search_image_provider_group(
         return result
 
     executor = ThreadPoolExecutor(max_workers=min(6, len(active)))
-    futures = {executor.submit(measured_lookup, key, finder): key for key, finder in active}
+    futures = {executor.submit(copy_context().run, measured_lookup, key, finder): key for key, finder in active}
     results: dict[str, dict[str, str]] = {}
     try:
         # The HTTP timeout does not include all JSON decoding, metadata parsing, and
@@ -5489,11 +5527,19 @@ def _search_image_provider_group(
             try:
                 result = future.result()
             except Exception as exc:
+                if trace is not None:
+                    trace.unavailable(key.removeprefix("image:"), "request_failed")
                 logger.warning("Image provider failed: provider=%s error=%s", key.removeprefix("image:"), type(exc).__name__)
                 continue
             if result:
                 results[key] = result
     except FuturesTimeoutError:
+        if trace is not None:
+            for future, key in futures.items():
+                if not future.done():
+                    trace.unavailable(key.removeprefix("image:"), "timeout")
+            if deadline is not None and time.monotonic() >= deadline:
+                trace.deadline()
         logger.warning("Image provider group timed out: group=%s providers=%d", group_name, len(active))
     finally:
         for future in futures:
@@ -5579,6 +5625,26 @@ def _search_article_image_with_variants(
     category: str = "world",
     *,
     deadline: float | None = None,
+    diagnostics: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Keep this search's outcomes isolated from other stories and old provider errors."""
+    trace = ImageLookupDiagnostics()
+    token = IMAGE_LOOKUP_DIAGNOSTICS.set(trace)
+    try:
+        return _search_article_image_candidates(title, context, lang, category, deadline=deadline)
+    finally:
+        IMAGE_LOOKUP_DIAGNOSTICS.reset(token)
+        if diagnostics is not None:
+            diagnostics.update(trace.snapshot())
+
+
+def _search_article_image_candidates(
+    title: str,
+    context: str,
+    lang: str = "en",
+    category: str = "world",
+    *,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     """Search only for the reported subject; no broad section stock-photo fallback."""
     variants = _image_search_query_variants(title, context, category)
@@ -5593,6 +5659,9 @@ def _search_article_image_with_variants(
     eligible: dict[str, tuple[float, dict[str, Any]]] = {}
     for index, query in enumerate(variants):
         if deadline is not None and time.monotonic() >= deadline:
+            trace = IMAGE_LOOKUP_DIAGNOSTICS.get()
+            if trace is not None:
+                trace.deadline()
             break
         options = {"deadline": deadline} if deadline is not None else {}
         result = _search_any_reusable_image(query, lang, category, open_only=index > 0, **options)
@@ -5809,13 +5878,17 @@ def _resolve_article_image(raw: dict[str, Any]) -> dict[str, Any]:
             time.monotonic() + 25,
         )
     failure_reason = "no_relevant_candidate"
+    search_diagnostics: dict[str, Any] = {}
     result = _search_article_image_with_variants(
         search_title,
         search_context,
         str(raw.get("original_language") or "en"),
         str(raw.get("category") or "world"),
+        diagnostics=search_diagnostics,
         **search_options,
     )
+    if not result:
+        failure_reason = str(search_diagnostics.get("failure_reason") or failure_reason)
     if result:
         candidates = [result, *(result.get("_image_candidates") or [])][:MAX_IMAGE_CANDIDATE_REVIEWS]
         for candidate in candidates:
@@ -6022,6 +6095,10 @@ def _enrich_article_images(raw_articles: list[dict[str, Any]], *, force_refresh:
                 else:
                     reason = str(resolved.get("_image_review_reason") or "no_relevant_candidate")
                     reasons[reason] = reasons.get(reason, 0) + 1
+                    if reason in {"provider_unavailable", "rate_limited", "partial_provider_failure", "search_deadline_reached"}:
+                        # Count the affected article once, not every failed provider,
+                        # retry or cooling-down skip. Successful alternatives are not errors.
+                        errors += 1
             except Exception as exc:
                 errors += 1
                 reasons["processing_error"] = reasons.get("processing_error", 0) + 1
@@ -6677,7 +6754,9 @@ def _collect_rss_articles() -> list[dict[str, Any]]:
                 stale_candidates_rejected += 1
                 _SOURCE_OBSERVATIONS.reject_candidate(item, "stale")
                 continue
-            actual_category = _classify_story(
+            actual_category = _publisher_section_category(
+                item.get("source_url", ""), item.get("source_domain", ""), item.get("original_language", "en")
+            ) or _classify_story(
                 item.get("original_title", ""), item.get("original_summary", ""), requested_category,
                 item.get("source_domain", "")
             )

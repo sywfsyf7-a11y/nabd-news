@@ -191,12 +191,16 @@
         <div class="metric"><strong>{{ images.status.attempted or 0 }}</strong><span>محاولات بحث</span></div>
         <div class="metric"><strong>{{ images.status.found or 0 }}</strong><span>صور مؤهلة</span></div>
         <div class="metric"><strong>{{ images.status.match_rate_percent or 0 }}%</strong><span>نسبة العثور</span></div>
-        <div class="metric"><strong>{{ images.status.errors or 0 }}</strong><span>أخطاء بحث</span></div>
+        <div class="metric"><strong>{{ images.status.errors or 0 }}</strong><span>صور تعذر استكمال بحثها</span></div>
       </div>
       <div class="row"><span>آخر تشغيل</span><span class="value">{{ images.status.updated_at or 'لا توجد بيانات بعد' }}</span></div>
       <div class="row"><span>أماكن الصور المستخدمة</span><span class="value">{{ images.status.providers or {} }}</span></div>
       {% set image_reason_labels = {
-        'no_relevant_candidate': 'لم توجد صورة مرتبطة بالموضوع',
+        'no_relevant_candidate': 'لم يُعثر على صورة مطابقة ضمن النتائج المستلمة',
+        'provider_unavailable': 'تعذر البحث لدى مزودي الصور المتاحين',
+        'rate_limited': 'مزودو الصور في تهدئة بسبب حد الطلبات',
+        'partial_provider_failure': 'بحث غير مكتمل: تعذر بعض مزودي الصور',
+        'search_deadline_reached': 'انتهت مهلة البحث قبل اكتماله',
         'origin_license_unverified': 'لم تتأكد رخصة الصورة في مصدرها الأصلي',
         'rights_metadata_incomplete': 'بيانات الحقوق غير مكتملة',
         'review_not_configured': 'خدمة فحص الصورة غير مهيأة',
@@ -218,6 +222,7 @@
       <div class="row"><span>توليد صور تلقائي جديد</span><span class="value">{{ 'مفعّل' if images.generation_enabled else 'متوقف' }}</span></div>
       <div class="row"><span>توليد صور من الإدارة</span><span class="value">{{ 'مفعّل' if images.manual_generation_enabled else 'متوقف' }}</span></div>
       <p class="muted">الإحصاءات تخص آخر دورة بحث على هذه العملية منذ إعادة تشغيلها، ولا تعني أن جميع الصور السابقة اختُبرت مجددًا.</p>
+      <p class="muted">يُحسب تعذر البحث مرة واحدة لكل صورة متأثرة، حتى لو أخفق أكثر من مزود أو أُعيدت المحاولة. نجاح صورة من مزود بديل لا يُحسب خطأ للصورة.</p>
     </section>
 
     <section class="card">

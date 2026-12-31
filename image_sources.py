@@ -9,10 +9,64 @@ import json
 import re
 import threading
 import time
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from typing import Any, Callable
 from urllib.parse import quote, urlparse
+
+
+class ImageLookupDiagnostics:
+    """Per-search outcomes, separate from the provider's cumulative health counters."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.requests = 0
+        self.successful_requests = 0
+        self.failed_requests = 0
+        self.failures: dict[str, set[str]] = {}
+        self.deadline_reached = False
+
+    def request(self, provider: str, *, success: bool, reason: str = "") -> None:
+        with self._lock:
+            self.requests += 1
+            if success:
+                self.successful_requests += 1
+            else:
+                self.failed_requests += 1
+                self.failures.setdefault(provider, set()).add(reason or "request_failed")
+
+    def unavailable(self, provider: str, reason: str) -> None:
+        # A skipped cooled provider is not another HTTP request or another error.
+        with self._lock:
+            self.failures.setdefault(provider, set()).add(reason or "request_failed")
+
+    def deadline(self) -> None:
+        with self._lock:
+            self.deadline_reached = True
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            reasons = {reason for values in self.failures.values() for reason in values}
+            reason = "no_relevant_candidate"
+            if self.deadline_reached:
+                reason = "search_deadline_reached"
+            elif reasons and self.successful_requests:
+                reason = "partial_provider_failure"
+            elif reasons:
+                reason = "rate_limited" if reasons == {"rate_limited"} else "provider_unavailable"
+            return {
+                "requests": self.requests,
+                "successful_requests": self.successful_requests,
+                "failed_requests": self.failed_requests,
+                "provider_failures": {key: sorted(value) for key, value in sorted(self.failures.items())},
+                "failure_reason": reason,
+            }
+
+
+IMAGE_LOOKUP_DIAGNOSTICS: ContextVar[ImageLookupDiagnostics | None] = ContextVar(
+    "image_lookup_diagnostics", default=None,
+)
 
 
 class ImageProviderHealth:
@@ -23,11 +77,20 @@ class ImageProviderHealth:
         self._rows: dict[str, dict[str, Any]] = {}
 
     def cooling_down(self, provider: str) -> bool:
+        return bool(self.cooldown_reason(provider))
+
+    def cooldown_reason(self, provider: str) -> str:
         with self._lock:
-            return float(self._rows.get(provider, {}).get("retry_at", 0)) > time.monotonic()
+            row = self._rows.get(provider, {})
+            if float(row.get("retry_at", 0)) > time.monotonic():
+                return str(row.get("reason") or "request_failed")
+        return ""
 
     def record(self, provider: str, state: str, *, reason: str = "", elapsed: float = 0,
                cooldown: float = 0, request: bool = False) -> None:
+        trace = IMAGE_LOOKUP_DIAGNOSTICS.get()
+        if request and trace is not None:
+            trace.request(provider, success=state != "error", reason=reason)
         with self._lock:
             row = self._rows.setdefault(provider, {
                 "provider": provider, "requests": 0, "matches": 0, "empty": 0, "errors": 0,
