@@ -395,7 +395,7 @@
             </a>
           {% endif %}
         </header>
-        <div class="relative aspect-video max-h-[540px] overflow-hidden bg-slate-200">
+        <div class="relative aspect-video w-full max-h-[540px] overflow-hidden bg-slate-200">
           <div aria-hidden="true" class="absolute inset-0 z-0 h-full w-full bg-gradient-to-br from-ink via-slate-800 to-slate-600"></div>
           <img src="{{ article.image_url }}" data-fallback-src="{{ article.image_fallback_url }}" alt="{{ article.title }}" loading="eager" fetchpriority="high" decoding="async" class="absolute inset-0 z-[1] h-full w-full object-cover" onerror="if(this.dataset.fallbackSrc){this.onerror=null;this.src=this.dataset.fallbackSrc;}">
           {% if article.is_demo %}<span class="absolute z-10 {{ 'right-6' if lang == 'ar' else 'left-6' }} top-6 rounded-full bg-amber-100 px-3 py-1.5 text-[10px] font-extrabold text-amber-900">{{ ui.sample_badge }}</span>{% endif %}
@@ -483,7 +483,7 @@
             {% endif %}
             {% if not article.is_demo and not article.headline_only %}
 
-              <p class="mt-8 border-t border-slate-100 pt-5 text-xs leading-6 text-slate-400">{{ ui.ai_note if article.ai_enriched else ui.brief_note }}</p>
+              <p class="mt-8 border-t border-slate-100 pt-5 text-xs leading-6 text-slate-400">{{ ui.ai_note if article.content_origin == 'ai_assisted' else (ui.brief_note if article.content_origin == 'source_excerpt' else ui.source_note) }}</p>
               {% if article.source_url %}
                 <a href="{{ article.source_url }}" target="_blank" rel="noopener noreferrer" class="mt-6 inline-flex items-center gap-2 rounded-full bg-ink px-5 py-3 text-sm font-bold text-white transition hover:bg-pulse">
                   {{ ui.open_source }}

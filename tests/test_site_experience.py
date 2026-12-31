@@ -196,7 +196,7 @@ class SiteExperienceTests(unittest.TestCase):
                 "en": {"bbc.com", "reuters.com", "apnews.com", "politico.com", "theguardian.com"},
             },
             "economy": {
-                "ar": {"asharqbusiness.com", "cnbcarabia.com", "mubasher.info", "argaam.com", "aawsat.com"},
+                "ar": {"asharqbusiness.com", "cnbcarabia.com", "mubasher.info", "argaam.com", "aawsat.com", "skynewsarabia.com"},
                 "en": {"bloomberg.com", "ft.com", "wsj.com", "cnbc.com", "marketwatch.com"},
             },
             "technology": {

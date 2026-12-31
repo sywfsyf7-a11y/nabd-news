@@ -84,6 +84,36 @@ class ContentProvenanceTests(unittest.TestCase):
         self.assertEqual(story["content_origin"], "admin_edited")
         self.assertFalse(story["ai_enriched"])
 
+    def test_rendered_article_footnote_claims_rss_origin_only_when_recorded(self):
+        client = news.app.test_client()
+        summaries = {
+            "ar": "حدد الفريق خطوات العمل ومراحل المراجعة قبل إعلان النتائج النهائية للمشروع.",
+            "en": "Engineers are preparing instruments while researchers arrange the next sequence of observations.",
+        }
+        for lang in ("ar", "en"):
+            for origin in ("unknown", "admin_edited", "ai_assisted", "source_excerpt"):
+                with self.subTest(language=lang, origin=origin):
+                    row = news._base_article(candidate("rendered-origin", lang))
+                    row[f"summary_{lang}"] = summaries[lang]
+                    row[f"content_origin_{lang}"] = origin
+                    story = news._normalise_story(row, lang)
+                    self.assertFalse(story["source_only"])
+                    with (
+                        patch.object(news, "_ensure_background_scheduler", return_value=False),
+                        patch.object(news, "_db_fetch_editorial_review", return_value=None),
+                        patch.object(news, "_DISPLAY_STORIES_CACHE", {lang: (news.time.monotonic(), [story])}),
+                    ):
+                        response = client.get(f"/article/rendered-origin?lang={lang}")
+                    self.assertEqual(response.status_code, 200)
+                    html = response.get_data(as_text=True)
+                    if origin == "source_excerpt":
+                        self.assertIn(news.UI_TEXT[lang]["brief_note"], html)
+                    else:
+                        self.assertNotIn(news.UI_TEXT[lang]["brief_note"], html)
+                    if origin in {"unknown", "admin_edited"}:
+                        self.assertIn(news.UI_TEXT[lang]["source_note"], html)
+                        self.assertNotIn(news.UI_TEXT[lang]["ai_note"], html)
+
     def test_rss_copy_records_excerpt_origin_and_ignores_claims_in_feed_metadata(self):
         raw = {**candidate("rss-origin"), "content_origin_en": "ai_assisted"}
         row = news._base_article(raw)

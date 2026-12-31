@@ -326,6 +326,7 @@ UI_TEXT = {
         "empty_detail": "لن نعرض مقالات تجريبية بدل الأخبار الحقيقية.",
         "ai_note": "أُعدّت هذه المادة التحريرية بمساعدة الذكاء الاصطناعي بالاستناد إلى المعلومات المتاحة من المصدر.",
         "brief_note": "هذا موجز أولي مستند إلى مقتطف RSS المتاح من المصدر، وليس المقال الكامل.",
+        "source_note": "راجع المصدر الأصلي المرتبط لمتابعة التفاصيل والتحديثات.",
         "live": "الأخبار تتجدد باستمرار",
         "hero_title": "العالم يتغيّر. ابقَ على نبضه.",
         "hero_text": "أخبار من السياسة الاقتصاد والتكنولوجيا والرياضة والثقافة.",
@@ -357,6 +358,7 @@ UI_TEXT = {
         "empty_detail": "We do not replace real news with demo articles.",
         "ai_note": "This original editorial report was prepared with AI assistance.",
         "brief_note": "This is a preliminary brief based on the available RSS excerpt, not the full article.",
+        "source_note": "Consult the linked original source for further details and updates.",
         "live": "Continuously updated",
         "hero_title": "The world moves. Stay in its pulse.",
         "hero_text": "Politics, business, technology, sport and culture in one editorial experience.",
@@ -393,7 +395,9 @@ CATEGORY_SOURCE_DOMAINS = {
         "en": ["bbc.com", "reuters.com", "apnews.com", "politico.com", "theguardian.com"],
     },
     "economy": {
-        "ar": ["asharqbusiness.com", "cnbcarabia.com", "mubasher.info", "argaam.com", "aawsat.com"],
+        # The existing Sky News Arabia publisher also has a business section;
+        # its economic reports must not be forced into Politics by the source map.
+        "ar": ["asharqbusiness.com", "cnbcarabia.com", "mubasher.info", "argaam.com", "aawsat.com", "skynewsarabia.com"],
         "en": ["bloomberg.com", "ft.com", "wsj.com", "cnbc.com", "marketwatch.com"],
     },
     "technology": {
@@ -500,6 +504,7 @@ for _category_key, _language_map in CATEGORY_SOURCE_DOMAINS.items():
 
 CATEGORY_MATCH_TERMS = {
     "politics": [
+        "انتهاكات في الضفة الغربية",
         "سياسة", "سياسي", "الحكومة", "حكوم", "الانتخابات", "انتخاب", "برلمان", "رئيس الوزراء", "دبلوماس", "وزير", "عقوبات", "سفارة", "سفير", "السفير", "دفاع جوي", "إس-400", "إس 400", "عسكري", "وقف إطلاق النار", "صواريخ", "politics", "political", "election", "government", "parliament", "diplomacy", "minister", "president", "sanctions", "senate", "congress", "policy", "ambassador", "air defense", "ceasefire",
     ],
     "economy": [
@@ -512,6 +517,7 @@ CATEGORY_MATCH_TERMS = {
         "ألعاب الفيديو", "لعبة", "ألعاب", "بلايستيشن", "بلاي ستيشن", "إكس بوكس", "اكس بوكس", "ستيم", "نينتندو", "تحديث اللعبة", "game", "games", "gaming", "playstation", "xbox", "nintendo", "steam", "gta 6", "gta vi", "pc gamer", "esports", "videogame", "video game", "gamepass", "game pass",
     ],
     "sports": [
+        "نادي أولسان", "لابورتا",
         "رياضة", "رياضي", "كرة القدم", "مباراة", "مباريات", "دوري", "كأس", "هدف", "أهداف", "منتخب", "بطولة", "انتقالات", "لاعب", "كرة السلة", "تنس", "فورمولا", "ريال مدريد", "برشلونة", "كورتوا", "ليفربول", "أرسنال", "آرسنال", "حارس المرمى", "حارس مرمى", "ركلة جزاء", "مدرب", "مهاجم", "sports", "football", "soccer", "match", "league", "cup", "goal", "player", "transfer", "basketball", "tennis", "formula 1", "championship", "olympics",
     ],
     "science": [

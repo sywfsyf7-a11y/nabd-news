@@ -211,9 +211,43 @@ class RefreshIntegrationTests(unittest.TestCase):
 
 
 class SourceClassificationTests(unittest.TestCase):
+    def test_sky_news_business_report_keeps_economy_category_despite_president_subject(self):
+        # Exact headline and summary observed in the deployed related-story list.
+        # Classification already recognized the topic; the politics-only source
+        # allowlist used to override it when building the public presentation.
+        article = {
+            "slug": "story-e92e57ecb1394e201b",
+            "title_ar": "الرئيس الصيني يتوقع نمو اقتصاد بلاده 4.6 بالمئة في 2026",
+            "summary_ar": "أعلن الرئيس شي جين بينغ عن تحقيق أهداف التنمية الاقتصادية لعام 2026، متوقعاً نمواً بنسبة 4.6 بالمئة بفضل قطاعي التكنولوجيا والصادرات.",
+            "original_language": "ar", "source_name": "Sky News Arabia",
+            "source_url": "https://www.skynewsarabia.com/business/1914902-الرئيس-الصيني-يتوقع-نمو-اقتصاد-بلاده-4-6-بالمئة-2026",
+        }
+        for stored_category in ("economy", "politics"):
+            for domain in ("skynewsarabia.com", ""):
+                with self.subTest(stored_category=stored_category, domain=domain):
+                    row = {**article, "category": stored_category, "source_domain": domain}
+                    self.assertEqual(news._display_category(row, "ar"), "economy")
+
     def test_diplomacy_and_football_do_not_remain_in_wrong_culture_feed(self):
         self.assertEqual(news._classify_story("السفير الأميركي يرحب بتخلي تركيا عن منظومة «إس-400»", "", "culture", "aawsat.com"), "politics")
         self.assertEqual(news._classify_story("قلق في ريال مدريد بشأن إصابة كورتوا", "", "culture", "aawsat.com"), "sports")
+
+    def test_specific_club_and_human_rights_topics_correct_legacy_culture_rows(self):
+        examples = (
+            ("تعيين بوبوفيتش مدرباً لنادي أولسان الكوري", "sports"),
+            ("لابورتا يتطلع لتتويج برشلونة أوروبياً في 2027", "sports"),
+            ("تصعيد الانتهاكات في الضفة الغربية حسب أرقام بتسيلم", "politics"),
+        )
+        for title, expected in examples:
+            with self.subTest(title=title):
+                row = {
+                    "category": "culture", "source_domain": "aawsat.com",
+                    "source_name": "Asharq Al-Awsat", "original_language": "ar",
+                    "title_ar": title, "summary_ar": "",
+                }
+                self.assertEqual(news._display_category(row, "ar"), expected)
+        # A geographic location without that rights context does not override art.
+        self.assertEqual(news._classify_story("معرض فني جديد في الضفة الغربية", "", "culture", "aawsat.com"), "culture")
 
     def test_arabic_ship_word_does_not_count_as_art_keyword(self):
         self.assertEqual(news._classify_story("تراجع حركة السفن التجارية", "السفن توقفت بعد إعلان الإجراءات الجديدة.", "world", "aawsat.com"), "world")
